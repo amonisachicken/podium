@@ -22,9 +22,15 @@ use podium_core::{AppEntry, DesktopId, GridSpec, Paging, ResolvedFolder, Resolve
 
 use crate::icons::IconCache;
 
-/// One page per scroll gesture: a gesture flips at most one page and only
-/// resets after this much silence. Mirrors LaunchNext's "one swipe, one page".
-const SCROLL_PAGE_THRESHOLD: f64 = 0.5;
+/// Follow-finger paging: one full page per this many scroll units.
+const SCROLL_UNITS_PER_PAGE: f64 = 12.0;
+/// Release snaps to the next page once the page is dragged this far (15% of a
+/// page, the same threshold LaunchNext uses).
+const SCROLL_SNAP_THRESHOLD: f64 = 0.15;
+/// A fast flick snaps even when the displacement is small (page units/event).
+const SCROLL_FLICK_VELOCITY: f64 = 0.05;
+/// Silence that ends a scroll gesture; the snap decision happens here because
+/// Gtk scroll events carry no phase information.
 const SCROLL_IDLE_RESET: Duration = Duration::from_millis(150);
 
 /// While dragging, holding the pointer within this margin of the window edge
@@ -283,6 +289,9 @@ struct State {
     scroll_accumulator: f64,
     scroll_latch: bool,
     scroll_generation: u64,
+    following: bool,
+    follow_start_page: usize,
+    scroll_velocity: f64,
     selected: Option<usize>,
     hovered: Option<usize>,
     mode: GridMode,
@@ -315,6 +324,9 @@ impl Default for State {
             scroll_accumulator: 0.0,
             scroll_latch: false,
             scroll_generation: 0,
+            following: false,
+            follow_start_page: 0,
+            scroll_velocity: 0.0,
             selected: None,
             hovered: None,
             mode: GridMode::Main,
@@ -466,8 +478,8 @@ mod imp {
             let scroll =
                 gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
             let grid = widget.clone();
-            scroll.connect_scroll(move |_, dx, dy| {
-                if grid.handle_scroll(dx, dy) {
+            scroll.connect_scroll(move |controller, dx, dy| {
+                if grid.handle_scroll(dx, dy, controller.unit()) {
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed
@@ -1029,7 +1041,7 @@ impl PodiumGrid {
         self.queue_draw();
     }
 
-    fn handle_scroll(&self, dx: f64, dy: f64) -> bool {
+    fn handle_scroll(&self, dx: f64, dy: f64, unit: gdk::ScrollUnit) -> bool {
         let delta = if dx.abs() > dy.abs() { dx } else { dy };
         if delta.abs() < f64::EPSILON {
             return false;
@@ -1038,57 +1050,105 @@ impl PodiumGrid {
             return false;
         }
 
+        match unit {
+            gdk::ScrollUnit::Wheel => self.handle_wheel_scroll(delta),
+            _ => self.handle_surface_scroll(delta),
+        }
+    }
+
+    /// Touchpads: move the page with the fingers, snap on release.
+    fn handle_surface_scroll(&self, delta: f64) -> bool {
         let mut state = self.imp().state.borrow_mut();
         state.scroll_generation = state.scroll_generation.wrapping_add(1);
         let generation = state.scroll_generation;
 
-        // A gesture flips at most one page; the latch clears after a short
-        // silence so a long swipe cannot skip several pages.
-        if state.scroll_latch {
-            drop(state);
-            self.schedule_scroll_reset(generation);
-            return true;
+        if !state.following {
+            state.following = true;
+            state.follow_start_page = state.page;
+            state.position = state.page as f64;
+            state.velocity = 0.0;
+            state.scroll_velocity = 0.0;
+            state.scroll_latch = false;
         }
 
-        state.scroll_accumulator += delta;
-        if state.scroll_accumulator.abs() < SCROLL_PAGE_THRESHOLD {
-            drop(state);
-            self.schedule_scroll_reset(generation);
-            return true;
-        }
+        let page_delta = delta / SCROLL_UNITS_PER_PAGE;
+        state.scroll_velocity = state.scroll_velocity * 0.65 + page_delta * 0.35;
 
-        let direction = if state.scroll_accumulator > 0.0 {
-            1
-        } else {
-            -1
-        };
-        let page_count = state.page_count();
-        let next = (state.page as i64 + direction).clamp(0, page_count as i64 - 1) as usize;
-        state.scroll_accumulator = 0.0;
+        // At most one page away from where the gesture started, so a single
+        // swipe can peek at the neighbour but never skip a page.
+        let last_page = state.page_count().saturating_sub(1) as f64;
+        let minimum = (state.follow_start_page as f64 - 1.0).max(0.0);
+        let maximum = (state.follow_start_page as f64 + 1.0).min(last_page);
+        state.position = (state.position + page_delta).clamp(minimum, maximum);
+        drop(state);
+
+        self.schedule_scroll_finalize(generation);
+        self.queue_draw();
+        true
+    }
+
+    /// Mouse wheels have no gesture phases: one notch, one page.
+    fn handle_wheel_scroll(&self, delta: f64) -> bool {
+        let mut state = self.imp().state.borrow_mut();
+        state.scroll_generation = state.scroll_generation.wrapping_add(1);
+        let generation = state.scroll_generation;
 
         let mut changed = false;
-        if next != state.page {
-            state.page = next;
+        if !state.scroll_latch {
             state.scroll_latch = true;
-            changed = true;
+            let direction = if delta > 0.0 { 1 } else { -1 };
+            let page_count = state.page_count();
+            let next = (state.page as i64 + direction).clamp(0, page_count as i64 - 1) as usize;
+            if next != state.page {
+                state.page = next;
+                changed = true;
+            }
         }
         drop(state);
 
         if changed {
             self.ensure_tick();
-            self.schedule_scroll_reset(generation);
         }
+        self.schedule_scroll_finalize(generation);
         changed
     }
 
-    fn schedule_scroll_reset(&self, generation: u64) {
+    fn schedule_scroll_finalize(&self, generation: u64) {
         let grid = self.clone();
         glib::timeout_add_local_once(SCROLL_IDLE_RESET, move || {
             let mut state = grid.imp().state.borrow_mut();
-            if state.scroll_generation == generation {
-                state.scroll_latch = false;
-                state.scroll_accumulator = 0.0;
+            if state.scroll_generation != generation {
+                return;
             }
+            state.scroll_latch = false;
+            if !state.following {
+                return;
+            }
+            state.following = false;
+
+            let start = state.follow_start_page;
+            let page_count = state.page_count();
+            let displacement = state.position - start as f64;
+            let velocity = state.scroll_velocity;
+            let flip = displacement.abs() >= SCROLL_SNAP_THRESHOLD
+                || velocity.abs() >= SCROLL_FLICK_VELOCITY;
+
+            state.page = if flip {
+                let direction = if displacement.abs() > f64::EPSILON {
+                    displacement.signum()
+                } else {
+                    velocity.signum()
+                };
+                (start as i64 + direction as i64).clamp(0, page_count as i64 - 1) as usize
+            } else {
+                start.min(page_count.saturating_sub(1))
+            };
+            state.velocity = 0.0;
+            state.scroll_velocity = 0.0;
+            drop(state);
+
+            grid.ensure_tick();
+            grid.queue_draw();
         });
     }
 
@@ -1853,7 +1913,7 @@ impl PodiumGrid {
         let start_x = center_x - total / 2.0;
 
         for index in 0..page_count {
-            let active = (state.position - index as f64).abs() < 0.5;
+            let active = state.position.round() as i64 == index as i64;
             let alpha = if active { 0.92 } else { 0.28 };
             let color = gdk::RGBA::new(1.0, 1.0, 1.0, alpha);
             let builder = gsk::PathBuilder::new();
@@ -1880,6 +1940,10 @@ fn separator() -> gtk::Separator {
 }
 
 fn step_spring(state: &mut State, dt: f64) -> bool {
+    if state.following {
+        state.velocity = 0.0;
+        return true;
+    }
     let target = state.page as f64;
     let mut position = state.position;
     let mut velocity = state.velocity;
