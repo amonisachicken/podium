@@ -483,23 +483,28 @@ podium 右键菜单的 "Keep in Dock" 先走 `AddLauncher`（dock 即时加入�
 确认图标是实时加入的。
 
 **首尾页的回弹（2026-12-04）**：触摸板滑到第一页再往左 / 最后一页再往右时，位置允许越过边界
-`EDGE_OVERSHOOT = 0.07` 页，超出部分按 `EDGE_RESISTANCE = 0.32` 衰减，松手后弹回边界；滚轮在
-边界处触发 180ms 的 `sin` 曲线小回弹（`step_edge_bounce`），看起来像"划不动"。绘制时页位置
-小于 0 或大于 last 会在对应侧露出壁纸缝隙；`edge_resisted` 有单测覆盖。
+（默认 `edge.overshoot = 0.03` 页），超出部分按 `edge.resistance = 0.08` 衰减，松手后弹回边界；
+滚轮在边界处触发 `edge.bounce_ms = 480` 的 `sin` 曲线小回弹（`step_edge_bounce`），看起来像
+"划不动"。这些值都可在 `settings.toml` 调整。绘制时页位置小于 0 或大于 last 会在对应侧露出
+壁纸缝隙；`edge_resisted` 有单测覆盖。
 
 **上下文菜单（2026-12-04）**：右键菜单里的「Delete Folder」改为「Dissolve Folder」，与应用
 回到主网格的语义一致。
 
+**设置文件（2026-12-04）**：`~/.config/podium/settings.toml`（`settings.rs`）覆盖所有原先写死的
+常量：滚动灵敏度/翻页阈值、页面收敛、图标滑动与文件夹缩放时长、边缘回弹、拖拽阈值/插入延迟/
+边缘翻页、搜索栏尺寸与圆角、壁纸模糊半径与遮罩。首次运行自动生成默认文件；解析失败回退默认并
+打印错误；数值统一 clamp 到安全范围，避免手滑把启动台弄坏。`podium doctor` 会打印路径和是否存在。
+
 **未实现（按下一步顺序）**：
 
-1. 壁纸纹理在分辨率/尺寸变化后重建
-2. 文件夹缩放入场时面板内容也跟着缩放（目前是整块几何变换，文字会一起缩放，符合预期）
-2. 壁纸背景 + 模糊、文件夹背景快照（`gsk_renderer_render_texture`）
-3. GlobalShortcuts portal 自动注册（当前用合成器 keybind 调 `podium toggle`，见 docs/hotkey.md）
-4. 图标缓存落盘、pinyin 搜索、打包
-3. 文件夹、拖拽排序、图标纹理缓存
-4. 壁纸模糊与文件夹背景快照（`gsk_renderer_render_texture`）
-5. pinyin 搜索、Flatpak/Snap 实测、打包
+1. 拼音/首字母搜索（中文应用名）
+2. 多显示器：在指针所在屏打开，每屏独立网格（目前只按主屏计算、窗口只开在主屏）
+3. layer-shell 在 niri/sway/Hyprland 真机验证；GlobalShortcuts portal 自动注册
+4. 打包（Flatpak / AUR / deb）、CI、AppStream metainfo
+5. 图标磁盘缓存与启动性能（当前每次启动重新扫描/渲染纹理）
+6. 应用右键菜单扩展（Open、显示 .desktop、复制启动命令）
+7. 可访问性与界面国际化（目前 UI 文案为硬编码英文）
 
 **已知取舍**：`AppSlot` 只存 desktop id，因此未安装应用的占位名由 id 推导
 （`org.gnome.Nautilus.desktop` → `Nautilus`），不保留最后一次的真实名称；需要的话加一个

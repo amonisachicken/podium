@@ -8,12 +8,15 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{glib, graphene};
 
+use crate::settings::SearchSettings;
+
 mod imp {
     use super::*;
 
     #[derive(Default)]
     pub struct SearchChrome {
         pub(super) focused: Cell<bool>,
+        pub(super) radius: Cell<f64>,
     }
 
     impl std::fmt::Debug for SearchChrome {
@@ -67,6 +70,12 @@ impl SearchChrome {
         }
     }
 
+    fn set_radius(&self, radius: f64) {
+        if self.imp().radius.replace(radius) != radius {
+            self.queue_draw();
+        }
+    }
+
     fn draw(&self, snapshot: &gtk::Snapshot) {
         let width = f64::from(self.width());
         let height = f64::from(self.height());
@@ -74,7 +83,7 @@ impl SearchChrome {
             return;
         }
 
-        let radius = 16.0_f64.min(height / 2.0) as f32;
+        let radius = self.imp().radius.get().min(height / 2.0) as f32;
         let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
         let corner = graphene::Size::new(radius, radius);
         let rounded = gsk::RoundedRect::new(bounds, corner, corner, corner, corner);
@@ -112,7 +121,7 @@ impl SearchChrome {
 }
 
 /// Build the search bar: a custom chrome with a transparent `GtkEntry` on top.
-pub fn bar() -> (gtk::Overlay, gtk::Entry) {
+pub fn bar(settings: &SearchSettings) -> (gtk::Overlay, gtk::Entry) {
     let entry = gtk::Entry::builder()
         .placeholder_text("Search applications")
         .has_frame(false)
@@ -125,10 +134,11 @@ pub fn bar() -> (gtk::Overlay, gtk::Entry) {
     entry.set_margin_bottom(4);
 
     let chrome = SearchChrome::new();
+    chrome.set_radius(settings.radius);
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&chrome));
     overlay.add_overlay(&entry);
-    overlay.set_size_request(420, 40);
+    overlay.set_size_request(settings.width, settings.height);
     overlay.set_halign(gtk::Align::Center);
     overlay.set_valign(gtk::Align::Start);
 

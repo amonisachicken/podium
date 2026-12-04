@@ -16,13 +16,13 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 - **Persistence** to `$XDG_CONFIG_HOME/podium/layout.json` with atomic writes and schema versioning.
 - **Search scoring** (exact / prefix / word prefix / acronym / subsequence / substring, multi-word queries).
 - **Wayland session detection** (niri, Hyprland, Sway, KDE, GNOME) and the overlay strategy decision (layer-shell vs fullscreen fallback).
-- **Wallpaper backdrop**: finds the session wallpaper (`PODIUM_WALLPAPER`, then GNOME/Pantheon gsettings, KDE's appletsrc, sway/i3 `bg`), blurs it once into a texture with a `GskBlurNode` (GPU: Vulkan or NGL) and draws it cover-cropped under a dark scrim, fading in on show. With no wallpaper the launcher keeps its dark backdrop.
+- **Wallpaper backdrop**: finds the session wallpaper (`PODIUM_WALLPAPER`, then GNOME/Pantheon gsettings, KDE's appletsrc, sway/i3 `bg`), blurs it once into a texture with a `GskBlurNode` (GPU: Vulkan or NGL) and draws it cover-cropped under a dark scrim, fading in on show. The texture is rebuilt when the wallpaper file or the window size changes. With no wallpaper the launcher keeps its dark backdrop.
 - **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and launching an app hide it; on layer-shell it also hides when it loses focus, while the fullscreen fallback stays open (the focus hand-off is unreliable there).
 - **Single instance**: `podium toggle` toggles the running instance through `GtkApplication` activation, `podium service` preloads the window without showing it, `podium quit` stops it. No pid files.
 - **Custom paged grid**: a `GtkWidget` that paints icons and labels with Gsk render nodes (cached per size), a 7x5 grid from the monitor size, exponential page snapping, page dots, hover and keyboard selection, and a search filter that flattens folders into ranked results. Touchpad scrolling follows the fingers so the transition between pages is visible, then snaps at 15% of a page (or on a flick); a mouse wheel is one notch per page. Swiping past the first or last page gives a small resisted overshoot (the wheel nudges the edge and bounces back), so the ends feel like they cannot move further. Page changes ease out with LaunchNext's exponential decay (14% per 60 Hz frame, ~0.9 s from half a page), and the page dots below the grid are clickable for jumping straight to a page. While dragging, holding the pointer at the window edge for 0.8 s flips a page so an icon can be moved across pages.
 - **Pantheon dock integration**: in a Pantheon/elementary session, right-clicking an application offers **Keep in Dock**. It calls the dock's `io.elementary.dock.items.AddLauncher` D-Bus method, which adds the icon live and lets the dock persist its own `launchers` list (writing that GSettings key directly is only a fallback for when the dock is not running, because the dock reads it at startup and never watches it). Unpinning from podium is intentionally left out. (Plank pinning for X11 is archived in `docs/archive/plank.rs` for a future podium-x11.)
 - **Custom search field**: a Gsk-drawn translucent rounded chrome with a stroked magnifier and a transparent `GtkEntry` on top, so the field looks like macOS 11-15 Launchpad instead of a themed GTK entry. Its styling sits in a widget provider above user-theme priority, which also removes the accent focus ring that user themes like WhiteSur draw.
-- **Keyboard driven**: arrows move the selection (and flip pages at the edges), PageUp/PageDown flip pages, Enter launches, Escape hides (or closes a folder first). Typing goes straight to the search field. Clicking empty space closes the launcher; releasing a drag never launches the dragged icon.
+- **Keyboard driven**: arrows move the selection (and flip pages at the edges), PageUp/PageDown flip pages, Enter launches, Escape clears the search, then closes an open folder, then hides. Typing goes straight to the search field. Clicking empty space closes the launcher; releasing a drag never launches the dragged icon.
 - **Drag and drop**: pick up an icon and the other tiles make room; drop anywhere on another icon's tile to merge both into a folder (the tile stays put, so it cannot dodge the pointer), drop onto a folder to add to it, or drop in the gaps between tiles to reorder (the insertion preview appears after 150 ms of rest). Displaced neighbours slide to their new cell with LaunchNext's 0.45 s cubic-bezier motion. Every change is written to the layout immediately.
 - **Folders**: a folder tile previews up to four applications; clicking it opens a panel with its own 5x3 grid, page dots and keyboard navigation. Right-click a folder to open it, rename it or delete it (its applications return to the grid). Drag applications inside a folder to reorder them; dragging one past the panel closes the folder and keeps it under the pointer, so it can be reordered or merged into a new folder at the top level without letting go. Right-click a folder to open, rename or dissolve it (the applications return to the grid); a folder that loses its last application disappears. Escape or a click outside closes the panel with the zoom animation.
 
@@ -46,6 +46,44 @@ cargo build --release -p podium --features layer-shell
 ```
 
 See [docs/hotkey.md](docs/hotkey.md) for binding a key and for autostart.
+
+## Configuration
+
+Settings live in `$XDG_CONFIG_HOME/podium/settings.toml` (usually `~/.config/podium/settings.toml`).
+The file is created with the defaults on first run; every key is optional and out-of-range values are
+clamped. Restart the launcher (`podium quit`, then start it again) after editing. `podium doctor`
+prints the path.
+
+```toml
+[scroll]
+units_per_page = 3000.0   # scroll units per page during a touchpad gesture
+snap_threshold = 0.05     # release past this fraction of a page snaps over
+flick_velocity = 0.05
+
+[animation]
+page_convergence = 0.14   # fraction of the remaining distance per 60 Hz frame
+icon_slide_ms = 450       # neighbours sliding to their new cell
+folder_zoom_ms = 240      # folder open/close zoom
+
+[edge]
+overshoot = 0.03          # give past the first/last page (page fractions)
+resistance = 0.08         # resistance while pushing past the edge
+bounce_ms = 480           # wheel bounce at the edges
+
+[drag]
+move_threshold = 6.0      # below this a press is a click
+insert_delay_ms = 150     # stable hover before neighbours make room
+edge_flip_ms = 800        # hold time at the edge before flipping a page
+
+[search]
+width = 420
+height = 40
+radius = 16.0
+
+[wallpaper]
+blur_radius = 64.0
+scrim_alpha = 0.55
+```
 
 ## Run
 
@@ -124,6 +162,7 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 2. ~~Custom paged grid widget (Gsk render nodes, spring page snapping, search)~~ (done).
 3. ~~Folders and drag & drop~~ (done, including rename/delete, in-folder reordering, dragging out and cross-page drag in the main grid).
 4. ~~Wallpaper blur + folder glass backdrop~~ (done: GPU `GskBlurNode` for the wallpaper, the same texture behind a rounded clip for the folder panel).
-5. Pinyin search, icon theming polish, packaging (Flatpak, AUR, deb).
+5. ~~Settings file~~ (done: `settings.toml` with every tuned constant).
+6. Pinyin search, multi-monitor, packaging (Flatpak, AUR, deb).
 
 See [docs/tech-route.md](docs/tech-route.md) for the reasoning behind these choices.

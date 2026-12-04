@@ -26,6 +26,7 @@ anyhow = "1"
 # ui
 gtk = { package = "gtk4", version = "0.11", features = ["v4_6", "v4_14"] }
 gtk4-layer-shell = "0.9"
+toml = "1"
 
 # dev
 tempfile = "3"

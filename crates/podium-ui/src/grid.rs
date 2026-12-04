@@ -21,50 +21,18 @@ use gtk::{glib, graphene, pango};
 use podium_core::{AppEntry, DesktopId, GridSpec, Paging, ResolvedFolder, ResolvedItem, score};
 
 use crate::icons::IconCache;
+use crate::settings::Settings;
 
-/// Follow-finger paging: one full page per this many scroll units.
-const SCROLL_UNITS_PER_PAGE: f64 = 3000.0;
-/// Release snaps to the next page once the page is dragged this far (15% of a
-/// page, the same threshold LaunchNext uses).
-const SCROLL_SNAP_THRESHOLD: f64 = 0.05;
-/// A fast flick snaps even when the displacement is small (page units/event).
-const SCROLL_FLICK_VELOCITY: f64 = 0.05;
 /// Silence that ends a scroll gesture; the snap decision happens here because
 /// Gtk scroll events carry no phase information.
 const SCROLL_IDLE_RESET: Duration = Duration::from_millis(150);
 
-/// While dragging, holding the pointer within this margin of the window edge
-/// flips pages, at most one flip every `DRAG_EDGE_FLIP_INTERVAL` (LaunchNext's
-/// edgeFlipMargin / autoFlipInterval).
+/// Distance from the window/panel edge that starts a page flip while dragging
+/// (LaunchNext's edgeFlipMargin).
 const DRAG_EDGE_MARGIN: f64 = 15.0;
-const DRAG_EDGE_FLIP_INTERVAL: Duration = Duration::from_millis(800);
 
-/// Pointer movement below this is a click, not a drag. Some GTK setups emit
-/// `drag-begin` on the press, so a zero-movement drag must still activate the
-/// item on release.
-const DRAG_MOVE_THRESHOLD: f64 = 6.0;
-
-/// Page snapping follows LaunchNext's scroll animation: the remaining distance
-/// shrinks by 18% per 60 Hz frame (exponential convergence) until it is within
-/// half a pixel of the target.
-const PAGE_SCROLL_CONVERGENCE: f64 = 0.14;
+/// Page snapping stops within half a pixel of the target.
 const PAGE_SCROLL_SNAP_PX: f64 = 0.5;
-
-/// Folder open/close zoom, matching the Launchpad feel.
-const FOLDER_ANIM_DURATION: Duration = Duration::from_millis(240);
-
-/// Rubber-band give when swiping past the first/last page, in page fractions.
-const EDGE_OVERSHOOT: f64 = 0.03;
-const EDGE_RESISTANCE: f64 = 0.08;
-const EDGE_BOUNCE_DURATION: Duration = Duration::from_millis(480);
-
-/// Neighbour icons slide to their new cell with LaunchNext's hover motion:
-/// 0.45 s with cubic-bezier(0.25, 1.0, 0.35, 1.0).
-const ICON_MOTION_DURATION: Duration = Duration::from_millis(450);
-
-/// An insertion preview only appears after the pointer has rested on the same
-/// slot boundary for this long. Merge previews are immediate.
-const DRAG_INSERT_DELAY: Duration = Duration::from_millis(150);
 
 // Geometry copied from LaunchNext's grid: 72 pt icons, 11 pt labels with an
 // 8 pt line box, 6 pt between icon and label, 20/14 cell spacing.
@@ -308,7 +276,8 @@ fn step_folder_animation(state: &mut State) -> bool {
     let Some(animation) = state.folder_anim.as_ref() else {
         return true;
     };
-    if animation.started.elapsed() < FOLDER_ANIM_DURATION {
+    let duration = Duration::from_millis(state.settings.animation.folder_zoom_ms);
+    if animation.started.elapsed() < duration {
         return false;
     }
     let opening = animation.opening;
@@ -459,6 +428,7 @@ struct State {
     frame_ms: f64,
     fps_last_us: i64,
     wallpaper: Option<gdk::Texture>,
+    settings: Settings,
     last_activation: Option<Instant>,
     folder_anim: Option<FolderAnim>,
     edge_bounce: Option<EdgeBounce>,
@@ -506,6 +476,7 @@ impl Default for State {
             frame_ms: 0.0,
             fps_last_us: 0,
             wallpaper: None,
+            settings: Settings::default(),
             last_activation: None,
             folder_anim: None,
             edge_bounce: None,
@@ -821,6 +792,11 @@ impl PodiumGrid {
         self.queue_draw();
     }
 
+    pub fn set_settings(&self, settings: Settings) {
+        self.imp().state.borrow_mut().settings = settings;
+        self.queue_draw();
+    }
+
     /// Called when the user clicks empty space in the main grid.
     pub fn set_dismiss_callback(&self, callback: impl Fn() + 'static) {
         self.imp().state.borrow_mut().on_dismiss = Some(Rc::new(callback));
@@ -857,6 +833,16 @@ impl PodiumGrid {
 
     pub fn is_folder_open(&self) -> bool {
         !self.imp().state.borrow().mode.is_main()
+    }
+
+    /// Escape handling helper: closes an open folder and reports whether it
+    /// did, so the caller can hide the window otherwise.
+    pub fn escape(&self) -> bool {
+        if self.imp().state.borrow().mode.is_main() {
+            return false;
+        }
+        self.close_folder();
+        true
     }
 
     pub fn close_folder(&self) {
@@ -1053,16 +1039,19 @@ impl PodiumGrid {
                 ((now - last) as f64 / 1_000_000.0).clamp(0.001, 0.05)
             };
             let bounce_active = step_edge_bounce(&mut state, Instant::now());
+            let convergence = state.settings.animation.page_convergence;
             let page_done = if bounce_active {
                 true
             } else {
-                step_page_animation(&mut state, dt, f64::from(grid.width()))
+                step_page_animation(&mut state, dt, f64::from(grid.width()), convergence)
             };
+            let icon_duration = Duration::from_millis(state.settings.animation.icon_slide_ms);
             let icons_active = step_icon_motions(
                 &mut state,
                 f64::from(grid.width()),
                 f64::from(grid.height()),
                 Instant::now(),
+                icon_duration,
             );
             let folder_done = step_folder_animation(&mut state);
             let dragging = state.drag.is_some();
@@ -1377,7 +1366,8 @@ impl PodiumGrid {
     fn handle_motion(&self, x: f64, y: f64) {
         if let Some(mut drag) = self.take_drag() {
             drag.current = (x, y);
-            mark_drag_moved(&mut drag);
+            let threshold = self.imp().state.borrow().settings.drag.move_threshold;
+            mark_drag_moved(&mut drag, threshold);
             if drag.moved {
                 self.update_drag_target(&mut drag);
             }
@@ -1435,7 +1425,7 @@ impl PodiumGrid {
         }
 
         state.edge_bounce = None;
-        let page_delta = delta / SCROLL_UNITS_PER_PAGE;
+        let page_delta = delta / state.settings.scroll.units_per_page;
         state.scroll_velocity = state.scroll_velocity * 0.65 + page_delta * 0.35;
 
         // At most one page away from where the gesture started, so a single
@@ -1443,17 +1433,25 @@ impl PodiumGrid {
         // first/last page the position may go slightly past the edge with
         // resistance, which reads as "it won't move any further".
         let last_page = state.page_count().saturating_sub(1) as f64;
+        let overshoot = state.settings.edge.overshoot;
         let minimum = if state.follow_start_page == 0 {
-            -EDGE_OVERSHOOT
+            -overshoot
         } else {
             (state.follow_start_page as f64 - 1.0).max(0.0)
         };
         let maximum = if state.follow_start_page == state.page_count().saturating_sub(1) {
-            last_page + EDGE_OVERSHOOT
+            last_page + overshoot
         } else {
             (state.follow_start_page as f64 + 1.0).min(last_page)
         };
-        state.position = edge_resisted(state.position, page_delta, last_page, minimum, maximum);
+        state.position = edge_resisted(
+            state.position,
+            page_delta,
+            last_page,
+            minimum,
+            maximum,
+            state.settings.edge.resistance,
+        );
         drop(state);
 
         self.schedule_scroll_finalize(generation);
@@ -1510,8 +1508,8 @@ impl PodiumGrid {
             let page_count = state.page_count();
             let displacement = state.position - start as f64;
             let velocity = state.scroll_velocity;
-            let flip = displacement.abs() >= SCROLL_SNAP_THRESHOLD
-                || velocity.abs() >= SCROLL_FLICK_VELOCITY;
+            let flip = displacement.abs() >= state.settings.scroll.snap_threshold
+                || velocity.abs() >= state.settings.scroll.flick_velocity;
 
             state.page = if flip {
                 let direction = if displacement.abs() > f64::EPSILON {
@@ -1593,7 +1591,8 @@ impl PodiumGrid {
             return;
         };
         drag.current = (drag.start.0 + offset_x, drag.start.1 + offset_y);
-        mark_drag_moved(&mut drag);
+        let threshold = self.imp().state.borrow().settings.drag.move_threshold;
+        mark_drag_moved(&mut drag, threshold);
         if drag.moved {
             self.update_drag_target(&mut drag);
         }
@@ -1927,9 +1926,10 @@ impl PodiumGrid {
         }
 
         let mut flipped = false;
+        let flip_interval = Duration::from_millis(state.settings.drag.edge_flip_ms);
         let flip_due = drag
             .flip_since
-            .is_some_and(|since| since.elapsed() >= DRAG_EDGE_FLIP_INTERVAL);
+            .is_some_and(|since| since.elapsed() >= flip_interval);
         if let (Some(direction), true) = (side, flip_due) {
             let page_count = state.page_count();
             let next =
@@ -1967,7 +1967,8 @@ impl PodiumGrid {
 
     fn schedule_drag_insertion(&self, generation: u64) {
         let grid = self.clone();
-        glib::timeout_add_local_once(DRAG_INSERT_DELAY, move || {
+        let delay = Duration::from_millis(self.imp().state.borrow().settings.drag.insert_delay_ms);
+        glib::timeout_add_local_once(delay, move || {
             let mut state = grid.imp().state.borrow_mut();
             if state.drag_generation != generation {
                 return;
@@ -2048,9 +2049,10 @@ impl PodiumGrid {
             drag.flip_since = side.map(|_| Instant::now());
         }
 
+        let flip_interval = Duration::from_millis(state.settings.drag.edge_flip_ms);
         let flip_due = drag
             .flip_since
-            .is_some_and(|since| since.elapsed() >= DRAG_EDGE_FLIP_INTERVAL);
+            .is_some_and(|since| since.elapsed() >= flip_interval);
         if let (Some(direction), true) = (side, flip_due) {
             let page_count = state.page_count();
             let next =
@@ -2188,7 +2190,7 @@ impl PodiumGrid {
         // it zooms out. With no animation the background stays the wallpaper.
         if let Some(anim) = state.folder_anim.as_ref() {
             let progress = (anim.started.elapsed().as_secs_f64()
-                / FOLDER_ANIM_DURATION.as_secs_f64())
+                / Duration::from_millis(state.settings.animation.folder_zoom_ms).as_secs_f64())
             .clamp(0.0, 1.0);
             let eased = ease_out_cubic(progress);
             let opacity = if anim.opening { 1.0 - eased } else { eased };
@@ -2203,7 +2205,7 @@ impl PodiumGrid {
 
         let animation = state.folder_anim.as_ref().map(|anim| {
             let progress = (anim.started.elapsed().as_secs_f64()
-                / FOLDER_ANIM_DURATION.as_secs_f64())
+                / Duration::from_millis(state.settings.animation.folder_zoom_ms).as_secs_f64())
             .clamp(0.0, 1.0);
             let eased = ease_out_cubic(progress);
             if anim.opening {
@@ -2372,11 +2374,12 @@ impl PodiumGrid {
         }
 
         let now = Instant::now();
+        let motion_duration = Duration::from_millis(state.settings.animation.icon_slide_ms);
         for (offset, item) in items[start..end].iter().enumerate() {
             let index = start + offset;
             let mut rect = cell_rect(metrics, state.spec, offset);
             if let Some(motion) = state.icon_motions.get(&item_key(item)) {
-                let (x, y) = motion_position(motion, now);
+                let (x, y) = motion_position(motion, now, motion_duration);
                 rect.x = x;
                 rect.y = y;
             }
@@ -2777,11 +2780,18 @@ fn debug_log(message: &str) {
     }
 }
 
-fn edge_resisted(position: f64, delta: f64, last_page: f64, minimum: f64, maximum: f64) -> f64 {
+fn edge_resisted(
+    position: f64,
+    delta: f64,
+    last_page: f64,
+    minimum: f64,
+    maximum: f64,
+    resistance: f64,
+) -> f64 {
     let at_first = position <= 0.0 && delta < 0.0;
     let at_last = position >= last_page && delta > 0.0;
     let delta = if at_first || at_last {
-        delta * EDGE_RESISTANCE
+        delta * resistance
     } else {
         delta
     };
@@ -2792,8 +2802,8 @@ fn step_edge_bounce(state: &mut State, now: Instant) -> bool {
     let Some(bounce) = state.edge_bounce.as_ref() else {
         return false;
     };
-    let progress =
-        now.duration_since(bounce.started).as_secs_f64() / EDGE_BOUNCE_DURATION.as_secs_f64();
+    let duration = Duration::from_millis(state.settings.edge.bounce_ms);
+    let progress = now.duration_since(bounce.started).as_secs_f64() / duration.as_secs_f64();
     if progress >= 1.0 {
         state.edge_bounce = None;
         state.position = state.page as f64;
@@ -2801,16 +2811,16 @@ fn step_edge_bounce(state: &mut State, now: Instant) -> bool {
     }
     let direction = bounce.direction;
     let edge = state.page as f64;
-    let amplitude = EDGE_OVERSHOOT * (std::f64::consts::PI * progress).sin();
+    let amplitude = state.settings.edge.overshoot * (std::f64::consts::PI * progress).sin();
     state.position = edge + direction * amplitude;
     true
 }
 
-fn mark_drag_moved(drag: &mut Drag) {
+fn mark_drag_moved(drag: &mut Drag, threshold: f64) {
     if !drag.moved {
         let dx = drag.current.0 - drag.start.0;
         let dy = drag.current.1 - drag.start.1;
-        if dx.hypot(dy) >= DRAG_MOVE_THRESHOLD {
+        if dx.hypot(dy) >= threshold {
             drag.moved = true;
         }
     }
@@ -2825,10 +2835,9 @@ fn item_key(item: &ResolvedItem) -> String {
     }
 }
 
-fn motion_position(motion: &IconMotion, now: Instant) -> (f64, f64) {
-    let progress = (now.duration_since(motion.started).as_secs_f64()
-        / ICON_MOTION_DURATION.as_secs_f64())
-    .clamp(0.0, 1.0);
+fn motion_position(motion: &IconMotion, now: Instant, duration: Duration) -> (f64, f64) {
+    let progress =
+        (now.duration_since(motion.started).as_secs_f64() / duration.as_secs_f64()).clamp(0.0, 1.0);
     if progress >= 1.0 {
         return motion.to;
     }
@@ -2872,7 +2881,13 @@ fn bezier_component(t: f64, p1: f64, p2: f64) -> f64 {
     3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t
 }
 
-fn step_icon_motions(state: &mut State, width: f64, height: f64, now: Instant) -> bool {
+fn step_icon_motions(
+    state: &mut State,
+    width: f64,
+    height: f64,
+    now: Instant,
+    duration: Duration,
+) -> bool {
     if width <= 1.0 || height <= 1.0 || state.icons.is_none() {
         return false;
     }
@@ -2902,11 +2917,11 @@ fn step_icon_motions(state: &mut State, width: f64, height: f64, now: Instant) -
                 let moved =
                     (motion.to.0 - target.0).abs() > 0.1 || (motion.to.1 - target.1).abs() > 0.1;
                 if moved {
-                    let current = motion_position(motion, now);
+                    let current = motion_position(motion, now, duration);
                     motion.from = current;
                     motion.to = target;
                     motion.started = now;
-                } else if now.duration_since(motion.started) >= ICON_MOTION_DURATION {
+                } else if now.duration_since(motion.started) >= duration {
                     motion.from = motion.to;
                 }
             }
@@ -2927,21 +2942,28 @@ fn step_icon_motions(state: &mut State, width: f64, height: f64, now: Instant) -
         if !seen.contains(key) {
             return false;
         }
-        motion.from != motion.to || now.duration_since(motion.started) < ICON_MOTION_DURATION
+        motion.from != motion.to || now.duration_since(motion.started) < duration
     });
 
-    state.icon_motions.values().any(|motion| {
-        motion.from != motion.to && now.duration_since(motion.started) < ICON_MOTION_DURATION
-    })
+    state
+        .icon_motions
+        .values()
+        .any(|motion| motion.from != motion.to && now.duration_since(motion.started) < duration)
 }
 
-fn step_page_animation(state: &mut State, dt: f64, page_width: f64) -> bool {
+fn step_page_animation(state: &mut State, dt: f64, page_width: f64, convergence: f64) -> bool {
     if state.following {
         state.velocity = 0.0;
         return true;
     }
 
-    let (position, done) = advance_page_position(state.position, state.page as f64, dt, page_width);
+    let (position, done) = advance_page_position(
+        state.position,
+        state.page as f64,
+        dt,
+        page_width,
+        convergence,
+    );
     state.position = position;
     state.velocity = 0.0;
     done
@@ -2949,7 +2971,13 @@ fn step_page_animation(state: &mut State, dt: f64, page_width: f64) -> bool {
 
 /// One frame of LaunchNext's page scroll animation: close 18% of the remaining
 /// distance per 60 Hz frame, snapped when within half a pixel of the target.
-fn advance_page_position(position: f64, target: f64, dt: f64, page_width: f64) -> (f64, bool) {
+fn advance_page_position(
+    position: f64,
+    target: f64,
+    dt: f64,
+    page_width: f64,
+    convergence: f64,
+) -> (f64, bool) {
     let difference = target - position;
     let snap = PAGE_SCROLL_SNAP_PX / page_width.max(1.0);
     if difference.abs() <= snap {
@@ -2958,7 +2986,7 @@ fn advance_page_position(position: f64, target: f64, dt: f64, page_width: f64) -
 
     // Frame-rate independent version of "18% closer every 60 Hz frame".
     let frames = (dt * 60.0).max(0.0001);
-    let remaining = (1.0 - PAGE_SCROLL_CONVERGENCE).powf(frames);
+    let remaining = (1.0 - convergence).powf(frames);
     (position + difference * (1.0 - remaining), false)
 }
 
@@ -3046,7 +3074,7 @@ mod tests {
         let mut position = 0.5;
         let mut frames = 0;
         loop {
-            let (next, done) = advance_page_position(position, 1.0, 1.0 / 60.0, 1904.0);
+            let (next, done) = advance_page_position(position, 1.0, 1.0 / 60.0, 1904.0, 0.14);
             position = next;
             frames += 1;
             if done {
@@ -3064,7 +3092,7 @@ mod tests {
         let mut position = 0.5;
         let mut frames = 0;
         loop {
-            let (next, done) = advance_page_position(position, 1.0, 1.0 / 120.0, 1904.0);
+            let (next, done) = advance_page_position(position, 1.0, 1.0 / 120.0, 1904.0, 0.14);
             position = next;
             frames += 1;
             if done {
@@ -3083,7 +3111,7 @@ mod tests {
     fn page_animation_never_overshoots() {
         let mut position = 0.3;
         for _ in 0..200 {
-            let (next, done) = advance_page_position(position, 1.0, 1.0 / 60.0, 1904.0);
+            let (next, done) = advance_page_position(position, 1.0, 1.0 / 60.0, 1904.0, 0.14);
             assert!(next <= 1.0 + f64::EPSILON);
             assert!(next >= position);
             position = next;
@@ -3215,16 +3243,18 @@ mod tests {
     #[test]
     fn edge_resistance_gives_a_little_at_both_ends() {
         let last = 3.0;
-        let first = edge_resisted(0.0, -0.1, last, -EDGE_OVERSHOOT, 1.0);
+        let overshoot = 0.03;
+        let resistance = 0.08;
+        let first = edge_resisted(0.0, -0.1, last, -overshoot, 1.0, resistance);
         assert!(first < 0.0);
         assert!(first > -0.1);
-        assert!(first >= -EDGE_OVERSHOOT);
+        assert!(first >= -overshoot);
 
         // Pushing further at the edge stays clamped to the small overshoot.
-        let clamped = edge_resisted(-EDGE_OVERSHOOT, -0.5, last, -EDGE_OVERSHOOT, 1.0);
-        assert!((clamped + EDGE_OVERSHOOT).abs() < 1e-9);
+        let clamped = edge_resisted(-overshoot, -0.5, last, -overshoot, 1.0, resistance);
+        assert!((clamped + overshoot).abs() < 1e-9);
 
-        let last_page = edge_resisted(last, 0.1, last, last - 1.0, last + EDGE_OVERSHOOT);
+        let last_page = edge_resisted(last, 0.1, last, last - 1.0, last + overshoot, resistance);
         assert!(last_page > last);
         assert!(last_page < last + 0.1);
     }

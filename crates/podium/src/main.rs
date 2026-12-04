@@ -207,6 +207,34 @@ fn run_doctor() -> Result<ExitCode> {
         let _ = writeln!(out, "layout warning: {error}");
     }
 
+    let settings_file = xdg.config_home().join("podium").join("settings.toml");
+    let _ = writeln!(
+        out,
+        "settings: {} ({})",
+        settings_file.display(),
+        if settings_file.is_file() {
+            "present"
+        } else {
+            "defaults"
+        }
+    );
+    let _ = writeln!(
+        out,
+        "wallpaper: {}",
+        podium_ui::detected_wallpaper()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "none detected".to_owned())
+    );
+    let _ = writeln!(
+        out,
+        "dock: {}",
+        if podium_ui::pantheon_dock_available() {
+            "io.elementary.dock (Pantheon)"
+        } else {
+            "not detected"
+        }
+    );
+
     print_details(&snapshot, &mut out);
     write_stdout(&out)?;
     Ok(ExitCode::SUCCESS)

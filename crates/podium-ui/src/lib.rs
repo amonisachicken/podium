@@ -15,6 +15,7 @@ mod dock;
 mod grid;
 mod icons;
 mod search;
+mod settings;
 mod wallpaper;
 
 use std::cell::{Cell, RefCell};
@@ -56,6 +57,16 @@ window.csd,
 }
 ";
 
+/// The wallpaper podium would use in this session, for `podium doctor`.
+pub fn detected_wallpaper() -> Option<std::path::PathBuf> {
+    wallpaper::detect()
+}
+
+/// Whether the elementary/Pantheon dock schema is available.
+pub fn pantheon_dock_available() -> bool {
+    dock::Dock::detect().is_some()
+}
+
 /// What the process was asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiCommand {
@@ -67,13 +78,23 @@ pub enum UiCommand {
     Quit,
 }
 
+struct WallpaperState {
+    path: std::path::PathBuf,
+    modified: Option<std::time::SystemTime>,
+    size: (i32, i32),
+    blur_radius: f64,
+}
+
 struct UiState {
     window: RefCell<Option<gtk::ApplicationWindow>>,
     search: RefCell<Option<gtk::Entry>>,
     grid: RefCell<Option<PodiumGrid>>,
     backdrop: RefCell<Option<wallpaper::Backdrop>>,
     wallpaper_started: Cell<bool>,
+    wallpaper_state: RefCell<Option<WallpaperState>>,
+    wallpaper_faded: Cell<bool>,
     layout: RefCell<Layout>,
+    settings: settings::Settings,
     snapshot: ScanSnapshot,
     spec: Cell<GridSpec>,
     layout_path: PathBuf,
@@ -88,16 +109,21 @@ struct UiState {
 ///
 /// Returns the process exit code.
 pub fn run(layout: Layout, snapshot: ScanSnapshot, command: UiCommand) -> i32 {
+    let xdg = XdgPaths::from_env();
+    let settings = settings::Settings::load(&xdg);
     let state = Rc::new(UiState {
         window: RefCell::new(None),
         search: RefCell::new(None),
         grid: RefCell::new(None),
         backdrop: RefCell::new(None),
         wallpaper_started: Cell::new(false),
+        wallpaper_state: RefCell::new(None),
+        wallpaper_faded: Cell::new(false),
         layout: RefCell::new(layout),
+        settings,
         snapshot,
         spec: Cell::new(GridSpec::LAUNCHPAD),
-        layout_path: layout_path(&XdgPaths::from_env()),
+        layout_path: layout_path(&xdg),
         overlay_mode: Cell::new(OverlayMode::Fullscreen),
         modal_open: Cell::new(0),
         was_active: Cell::new(false),
@@ -191,12 +217,23 @@ fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     }
 
     if !state.wallpaper_started.replace(true) {
-        let window = window.clone();
-        let weak_state = Rc::downgrade(state);
+        let initial_window = window.clone();
+        let initial_state = Rc::downgrade(state);
         glib::timeout_add_local_once(Duration::from_millis(250), move || {
-            if let Some(state) = weak_state.upgrade() {
-                install_wallpaper(&window, &state);
+            if let Some(state) = initial_state.upgrade() {
+                install_wallpaper(&initial_window, &state);
             }
+        });
+
+        // Rebuild the blurred texture when the wallpaper file changes or the
+        // window size (monitor/resolution) changes.
+        let watch_window = window.clone();
+        let watch_state = Rc::downgrade(state);
+        glib::timeout_add_seconds_local(2, move || {
+            if let Some(state) = watch_state.upgrade() {
+                install_wallpaper(&watch_window, &state);
+            }
+            glib::ControlFlow::Continue
         });
     }
 
@@ -325,7 +362,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
         gtk::STYLE_PROVIDER_PRIORITY_USER + 100,
     );
 
-    let (search_chrome, search) = search::bar();
+    let (search_chrome, search) = search::bar(&state.settings.search);
 
     let search_shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     search_shell.add_css_class("search-shell");
@@ -335,6 +372,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     search_shell.append(&search_chrome);
 
     let grid = PodiumGrid::new();
+    grid.set_settings(state.settings.clone());
     grid.set_margin_start(8);
     grid.set_margin_end(8);
 
@@ -472,6 +510,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     content.append(&grid);
 
     let backdrop = wallpaper::Backdrop::new();
+    backdrop.set_scrim(state.settings.wallpaper.scrim_alpha);
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&backdrop));
     overlay.add_overlay(&content);
@@ -602,13 +641,28 @@ fn prompt_rename(state: &Rc<UiState>, folder_index: usize, current_name: &str) {
 
 fn install_wallpaper(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     let Some(path) = wallpaper::detect() else {
-        debug("no wallpaper found, keeping the dark backdrop");
         return;
     };
     let width = f64::from(window.width());
     let height = f64::from(window.height());
     if width <= 1.0 || height <= 1.0 {
         return;
+    }
+
+    let modified = std::fs::metadata(&path)
+        .and_then(|metadata| metadata.modified())
+        .ok();
+    let size = (window.width(), window.height());
+    {
+        let current = state.wallpaper_state.borrow();
+        if let Some(current) = current.as_ref()
+            && current.path == path
+            && current.modified == modified
+            && current.size == size
+            && current.blur_radius == state.settings.wallpaper.blur_radius
+        {
+            return;
+        }
     }
 
     let source = match gdk::Texture::from_filename(&path) {
@@ -624,7 +678,13 @@ fn install_wallpaper(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
 
     let mut blurred = false;
     let texture = if let Some(renderer) = window.native().and_then(|native| native.renderer()) {
-        match wallpaper::blurred_texture(&renderer, &source, width, height, 64.0) {
+        match wallpaper::blurred_texture(
+            &renderer,
+            &source,
+            width,
+            height,
+            state.settings.wallpaper.blur_radius,
+        ) {
             Some(texture) => {
                 blurred = true;
                 texture
@@ -640,19 +700,29 @@ fn install_wallpaper(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     }
     if let Some(backdrop) = state.backdrop.borrow().as_ref() {
         backdrop.set_texture(Some(texture));
-        // Fade the backdrop in so the wallpaper does not pop after startup.
-        backdrop.set_opacity(0.0);
-        let started = std::time::Instant::now();
-        backdrop.add_tick_callback(move |widget, _| {
-            let progress = (started.elapsed().as_secs_f64() / 0.35).clamp(0.0, 1.0);
-            widget.set_opacity(progress);
-            if progress >= 1.0 {
-                glib::ControlFlow::Break
-            } else {
-                glib::ControlFlow::Continue
-            }
-        });
+        if !state.wallpaper_faded.replace(true) {
+            // Fade the first wallpaper in so it does not pop after startup.
+            backdrop.set_opacity(0.0);
+            let started = std::time::Instant::now();
+            backdrop.add_tick_callback(move |widget, _| {
+                let progress = (started.elapsed().as_secs_f64() / 0.35).clamp(0.0, 1.0);
+                widget.set_opacity(progress);
+                if progress >= 1.0 {
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
+        } else {
+            backdrop.set_opacity(1.0);
+        }
     }
+    *state.wallpaper_state.borrow_mut() = Some(WallpaperState {
+        path: path.clone(),
+        modified,
+        size,
+        blur_radius: state.settings.wallpaper.blur_radius,
+    });
     debug(&format!(
         "wallpaper: {} ({}x{}, blurred: {blurred})",
         path.display(),
@@ -682,8 +752,12 @@ fn connect_keyboard(window: &gtk::ApplicationWindow, search: &gtk::Entry, grid: 
 
         match key {
             gdk::Key::Escape => {
-                debug("escape pressed");
-                window_for_keys.set_visible(false);
+                if !search.text().is_empty() {
+                    search.set_text("");
+                } else if !grid.escape() {
+                    debug("escape pressed");
+                    window_for_keys.set_visible(false);
+                }
                 glib::Propagation::Stop
             }
             gdk::Key::Left if search_empty => {

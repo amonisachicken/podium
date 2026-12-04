@@ -708,6 +708,8 @@ dependencies = [
  "gtk4",
  "gtk4-layer-shell",
  "podium-core",
+ "serde",
+ "toml",
 ]
 
 [[package]]

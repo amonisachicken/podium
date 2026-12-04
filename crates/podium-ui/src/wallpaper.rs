@@ -1,6 +1,6 @@
 //! Wallpaper discovery, GPU blur and the backdrop widget behind the grid.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 use gtk::gdk;
@@ -9,8 +9,8 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{glib, graphene};
 
-/// Dark scrim over the wallpaper so the white labels stay readable.
-const SCRIM: (f32, f32, f32, f32) = (0.05, 0.05, 0.07, 0.55);
+/// Default opacity of the dark scrim over the wallpaper.
+const DEFAULT_SCRIM_ALPHA: f32 = 0.55;
 
 /// Find a wallpaper image for the current desktop.
 pub fn detect() -> Option<PathBuf> {
@@ -177,6 +177,7 @@ mod imp {
     #[derive(Default)]
     pub struct Backdrop {
         pub(super) texture: RefCell<Option<gdk::Texture>>,
+        pub(super) scrim_alpha: Cell<f32>,
     }
 
     impl std::fmt::Debug for Backdrop {
@@ -215,7 +216,17 @@ impl Default for Backdrop {
 
 impl Backdrop {
     pub fn new() -> Self {
-        glib::Object::new()
+        let backdrop: Self = glib::Object::new();
+        backdrop.imp().scrim_alpha.set(DEFAULT_SCRIM_ALPHA);
+        backdrop
+    }
+
+    pub fn set_scrim(&self, alpha: f64) {
+        let alpha = alpha.clamp(0.0, 1.0) as f32;
+        if (self.imp().scrim_alpha.get() - alpha).abs() > f32::EPSILON {
+            self.imp().scrim_alpha.set(alpha);
+            self.queue_draw();
+        }
     }
 
     pub fn set_texture(&self, texture: Option<gdk::Texture>) {
@@ -251,6 +262,9 @@ impl Backdrop {
             snapshot.append_color(&gdk::RGBA::new(0.08, 0.08, 0.10, 1.0), &bounds);
         }
 
-        snapshot.append_color(&gdk::RGBA::new(SCRIM.0, SCRIM.1, SCRIM.2, SCRIM.3), &bounds);
+        snapshot.append_color(
+            &gdk::RGBA::new(0.05, 0.05, 0.07, self.imp().scrim_alpha.get()),
+            &bounds,
+        );
     }
 }
