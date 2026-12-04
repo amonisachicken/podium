@@ -39,6 +39,11 @@ const SCROLL_IDLE_RESET: Duration = Duration::from_millis(150);
 const DRAG_EDGE_MARGIN: f64 = 15.0;
 const DRAG_EDGE_FLIP_INTERVAL: Duration = Duration::from_millis(800);
 
+/// Pointer movement below this is a click, not a drag. Some GTK setups emit
+/// `drag-begin` on the press, so a zero-movement drag must still activate the
+/// item on release.
+const DRAG_MOVE_THRESHOLD: f64 = 6.0;
+
 /// Page snapping follows LaunchNext's scroll animation: the remaining distance
 /// shrinks by 18% per 60 Hz frame (exponential convergence) until it is within
 /// half a pixel of the target.
@@ -330,6 +335,7 @@ struct Drag {
     target: Option<usize>,
     merge: Option<usize>,
     pending: Option<usize>,
+    moved: bool,
     flip_side: Option<i32>,
     flip_since: Option<Instant>,
 }
@@ -364,6 +370,7 @@ struct State {
     frame_ms: f64,
     fps_last_us: i64,
     wallpaper: Option<gdk::Texture>,
+    last_activation: Option<Instant>,
     selected: Option<usize>,
     hovered: Option<usize>,
     mode: GridMode,
@@ -408,6 +415,7 @@ impl Default for State {
             frame_ms: 0.0,
             fps_last_us: 0,
             wallpaper: None,
+            last_activation: None,
             selected: None,
             hovered: None,
             mode: GridMode::Main,
@@ -549,6 +557,8 @@ mod imp {
             drag.connect_drag_update(move |_, dx, dy| grid.handle_drag_update(dx, dy));
             let grid = widget.clone();
             drag.connect_drag_end(move |_, _, _| grid.handle_drag_end());
+            let grid = widget.clone();
+            drag.connect_cancel(move |_, _| grid.cancel_drag());
             widget.add_controller(drag);
 
             let motion = gtk::EventControllerMotion::new();
@@ -1086,7 +1096,9 @@ impl PodiumGrid {
             (item, index, state.on_activate.clone())
         };
 
-        self.activate_item(&item, index, callback.as_ref());
+        if self.begin_activation() {
+            self.activate_item(&item, index, callback.as_ref());
+        }
     }
 
     fn handle_secondary_click(&self, x: f64, y: f64) {
@@ -1206,7 +1218,10 @@ impl PodiumGrid {
     fn handle_motion(&self, x: f64, y: f64) {
         if let Some(mut drag) = self.take_drag() {
             drag.current = (x, y);
-            self.update_drag_target(&mut drag);
+            mark_drag_moved(&mut drag);
+            if drag.moved {
+                self.update_drag_target(&mut drag);
+            }
             self.imp().state.borrow_mut().drag = Some(drag);
             self.queue_draw();
             return;
@@ -1386,10 +1401,12 @@ impl PodiumGrid {
             target: None,
             merge: None,
             pending: None,
+            moved: false,
             flip_side: None,
             flip_since: None,
         });
         drop(state);
+        debug_log(&format!("drag begin index={index} at ({x:.0}, {y:.0})"));
         self.ensure_tick();
         self.queue_draw();
     }
@@ -1399,7 +1416,10 @@ impl PodiumGrid {
             return;
         };
         drag.current = (drag.start.0 + offset_x, drag.start.1 + offset_y);
-        self.update_drag_target(&mut drag);
+        mark_drag_moved(&mut drag);
+        if drag.moved {
+            self.update_drag_target(&mut drag);
+        }
         self.imp().state.borrow_mut().drag = Some(drag);
         self.queue_draw();
     }
@@ -1408,12 +1428,37 @@ impl PodiumGrid {
         let Some(drag) = self.take_drag() else {
             return;
         };
+        debug_log(&format!(
+            "drag end moved={} merge={:?} target={:?} at ({:.0}, {:.0})",
+            drag.moved, drag.merge, drag.target, drag.current.0, drag.current.1
+        ));
         {
             let mut state = self.imp().state.borrow_mut();
             state.suppress_click = true;
             state.last_drag_end = Some(Instant::now());
             state.drag_generation = state.drag_generation.wrapping_add(1);
         }
+        if !drag.moved {
+            // Treat a zero-movement drag as a click. Needed on setups where
+            // GtkGestureDrag claims the press and GtkGestureClick never fires.
+            let (item, index, callback) = {
+                let state = self.imp().state.borrow();
+                let Some(index) = self.item_at(&state, drag.start.0, drag.start.1) else {
+                    return;
+                };
+                let Some(item) = state.visible.get(index).cloned() else {
+                    return;
+                };
+                (item, index, state.on_activate.clone())
+            };
+            if self.begin_activation() {
+                debug_log(&format!("drag was a click, activating index={index}"));
+                self.activate_item(&item, index, callback.as_ref());
+            }
+            self.queue_draw();
+            return;
+        }
+
         let callback = self.imp().state.borrow().on_change.clone();
         let Some(callback) = callback else {
             return;
@@ -1471,6 +1516,31 @@ impl PodiumGrid {
                 }
             }
         }
+        self.queue_draw();
+    }
+
+    /// Guards against a click and a zero-movement drag both activating.
+    fn begin_activation(&self) -> bool {
+        let mut state = self.imp().state.borrow_mut();
+        if state
+            .last_activation
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(150))
+        {
+            return false;
+        }
+        state.last_activation = Some(Instant::now());
+        true
+    }
+
+    fn cancel_drag(&self) {
+        debug_log("drag cancelled");
+        if self.take_drag().is_none() {
+            return;
+        }
+        let mut state = self.imp().state.borrow_mut();
+        state.drag_generation = state.drag_generation.wrapping_add(1);
+        state.icon_motions.clear();
+        drop(state);
         self.queue_draw();
     }
 
@@ -1810,7 +1880,7 @@ impl PodiumGrid {
 
         self.draw_page_dots(snapshot, state, width, height, page_count);
 
-        if let Some(drag) = &state.drag {
+        if let Some(drag) = state.drag.as_ref().filter(|drag| drag.moved) {
             self.draw_drag(snapshot, state, icons, &metrics, drag);
         }
     }
@@ -1958,7 +2028,7 @@ impl PodiumGrid {
             let selected = state.selected == Some(index);
             // The dragged item is drawn under the cursor, so the cell it
             // currently occupies in the reordered list is left empty.
-            let hidden = state.drag.as_ref().map(|drag| {
+            let hidden = state.drag.as_ref().filter(|drag| drag.moved).map(|drag| {
                 if drag.merge.is_some() {
                     drag.index
                 } else {
@@ -2342,6 +2412,22 @@ impl PodiumGrid {
         ));
         snapshot.append_layout(&layout, &gdk::RGBA::new(1.0, 1.0, 1.0, 0.9));
         snapshot.restore();
+    }
+}
+
+fn debug_log(message: &str) {
+    if std::env::var_os("PODIUM_DEBUG").is_some() {
+        eprintln!("podium: {message}");
+    }
+}
+
+fn mark_drag_moved(drag: &mut Drag) {
+    if !drag.moved {
+        let dx = drag.current.0 - drag.start.0;
+        let dy = drag.current.1 - drag.start.1;
+        if dx.hypot(dy) >= DRAG_MOVE_THRESHOLD {
+            drag.moved = true;
+        }
     }
 }
 
