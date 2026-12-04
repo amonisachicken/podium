@@ -23,10 +23,10 @@ use podium_core::{AppEntry, DesktopId, GridSpec, Paging, ResolvedFolder, Resolve
 use crate::icons::IconCache;
 
 /// Follow-finger paging: one full page per this many scroll units.
-const SCROLL_UNITS_PER_PAGE: f64 = 12.0;
+const SCROLL_UNITS_PER_PAGE: f64 = 3000.0;
 /// Release snaps to the next page once the page is dragged this far (15% of a
 /// page, the same threshold LaunchNext uses).
-const SCROLL_SNAP_THRESHOLD: f64 = 0.15;
+const SCROLL_SNAP_THRESHOLD: f64 = 0.05;
 /// A fast flick snaps even when the displacement is small (page units/event).
 const SCROLL_FLICK_VELOCITY: f64 = 0.05;
 /// Silence that ends a scroll gesture; the snap decision happens here because
@@ -39,9 +39,11 @@ const SCROLL_IDLE_RESET: Duration = Duration::from_millis(150);
 const DRAG_EDGE_MARGIN: f64 = 15.0;
 const DRAG_EDGE_FLIP_INTERVAL: Duration = Duration::from_millis(800);
 
-/// Spring parameters for page snapping: slightly underdamped, ~300 ms.
-const SPRING_STIFFNESS: f64 = 320.0;
-const SPRING_DAMPING: f64 = 28.0;
+/// Page snapping follows LaunchNext's scroll animation: the remaining distance
+/// shrinks by 18% per 60 Hz frame (exponential convergence) until it is within
+/// half a pixel of the target.
+const PAGE_SCROLL_CONVERGENCE: f64 = 0.18;
+const PAGE_SCROLL_SNAP_PX: f64 = 0.5;
 
 /// How long an icon must be hovered during a drag before the drop creates a
 /// folder instead of reordering.
@@ -808,7 +810,7 @@ impl PodiumGrid {
             } else {
                 ((now - last) as f64 / 1_000_000.0).clamp(0.001, 0.05)
             };
-            let done = step_spring(&mut state, dt);
+            let done = step_page_animation(&mut state, dt, f64::from(grid.width()));
             drop(state);
 
             grid.queue_draw();
@@ -838,6 +840,38 @@ impl PodiumGrid {
                 .map(|offset| state.page * state.per_page() + offset)
                 .filter(|index| *index < state.visible.len());
         }
+    }
+
+    /// Which page indicator dot is under the pointer, if any.
+    fn dot_page_at(&self, state: &State, x: f64, y: f64) -> Option<usize> {
+        let page_count = state.page_count();
+        if page_count <= 1 {
+            return None;
+        }
+        let width = f64::from(self.width());
+        let height = f64::from(self.height());
+        if width <= 1.0 || height <= 1.0 {
+            return None;
+        }
+
+        let (center_x, center_y) = if state.mode.is_main() {
+            (width / 2.0, height - 34.0)
+        } else {
+            let panel = panel_rect(width, height);
+            (panel.x + panel.w / 2.0, panel.y + panel.h - 26.0)
+        };
+        if (y - center_y).abs() > 14.0 {
+            return None;
+        }
+
+        let spacing = 18.0;
+        let total = (page_count - 1) as f64 * spacing;
+        let start = center_x - total / 2.0;
+        let index = ((x - start) / spacing).round();
+        if index < -0.5 || index > (page_count - 1) as f64 + 0.5 {
+            return None;
+        }
+        Some(index.clamp(0.0, (page_count - 1) as f64) as usize)
     }
 
     /// Which visible item is under the pointer, in either grid or folder mode.
@@ -887,6 +921,12 @@ impl PodiumGrid {
                     self.close_folder();
                     return;
                 }
+            }
+
+            if let Some(page) = self.dot_page_at(&state, x, y) {
+                drop(state);
+                self.request_page(page);
+                return;
             }
 
             let Some(index) = self.item_at(&state, x, y) else {
@@ -1939,34 +1979,31 @@ fn separator() -> gtk::Separator {
     gtk::Separator::new(gtk::Orientation::Horizontal)
 }
 
-fn step_spring(state: &mut State, dt: f64) -> bool {
+fn step_page_animation(state: &mut State, dt: f64, page_width: f64) -> bool {
     if state.following {
         state.velocity = 0.0;
         return true;
     }
-    let target = state.page as f64;
-    let mut position = state.position;
-    let mut velocity = state.velocity;
 
-    if (position - target).abs() < 1e-4 && velocity.abs() < 1e-3 {
-        state.position = target;
-        state.velocity = 0.0;
-        return true;
+    let (position, done) = advance_page_position(state.position, state.page as f64, dt, page_width);
+    state.position = position;
+    state.velocity = 0.0;
+    done
+}
+
+/// One frame of LaunchNext's page scroll animation: close 18% of the remaining
+/// distance per 60 Hz frame, snapped when within half a pixel of the target.
+fn advance_page_position(position: f64, target: f64, dt: f64, page_width: f64) -> (f64, bool) {
+    let difference = target - position;
+    let snap = PAGE_SCROLL_SNAP_PX / page_width.max(1.0);
+    if difference.abs() <= snap {
+        return (target, true);
     }
 
-    let acceleration = -SPRING_STIFFNESS * (position - target) - SPRING_DAMPING * velocity;
-    velocity += acceleration * dt;
-    position += velocity * dt;
-
-    if (position - target).abs() < 1e-3 && velocity.abs() < 1e-2 {
-        state.position = target;
-        state.velocity = 0.0;
-        true
-    } else {
-        state.position = position;
-        state.velocity = velocity;
-        false
-    }
+    // Frame-rate independent version of "18% closer every 60 Hz frame".
+    let frames = (dt * 60.0).max(0.0001);
+    let remaining = (1.0 - PAGE_SCROLL_CONVERGENCE).powf(frames);
+    (position + difference * (1.0 - remaining), false)
 }
 
 fn draw_rounded_rect(
@@ -2044,6 +2081,62 @@ mod tests {
 
         let unchanged = reordered_while_dragging(&items, 0, None);
         assert_eq!(unchanged.len(), items.len());
+    }
+
+    #[test]
+    fn page_snap_pacing_matches_launchnext() {
+        // From half a page away, LaunchNext's 18%-per-60Hz-frame convergence
+        // needs about 0.6 s to get within half a pixel.
+        let mut position = 0.5;
+        let mut frames = 0;
+        loop {
+            let (next, done) = advance_page_position(position, 1.0, 1.0 / 60.0, 1904.0);
+            position = next;
+            frames += 1;
+            if done {
+                break;
+            }
+            assert!(frames < 600, "animation never settled");
+        }
+        assert!(
+            (30..=45).contains(&frames),
+            "settled after {frames} frames ({:.2} s), expected ~38",
+            f64::from(frames) / 60.0
+        );
+
+        // Same wall-clock duration on a 120 Hz display.
+        let mut position = 0.5;
+        let mut frames = 0;
+        loop {
+            let (next, done) = advance_page_position(position, 1.0, 1.0 / 120.0, 1904.0);
+            position = next;
+            frames += 1;
+            if done {
+                break;
+            }
+            assert!(frames < 1200, "animation never settled");
+        }
+        assert!(
+            (60..=95).contains(&frames),
+            "settled after {frames} frames ({:.2} s) at 120 Hz",
+            f64::from(frames) / 120.0
+        );
+    }
+
+    #[test]
+    fn page_animation_never_overshoots() {
+        let mut position = 0.3;
+        for _ in 0..200 {
+            let (next, done) = advance_page_position(position, 1.0, 1.0 / 60.0, 1904.0);
+            assert!(next <= 1.0 + f64::EPSILON);
+            assert!(next >= position);
+            position = next;
+            if done {
+                assert!((position - 1.0).abs() < f64::EPSILON);
+                return;
+            }
+        }
+        panic!("animation never settled");
     }
 
     #[test]
