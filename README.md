@@ -121,7 +121,7 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 1. ~~Layer-shell overlay + `podium toggle` + single instance~~ (done; `GlobalShortcuts` portal registration still pending, compositor keybinds work today).
 2. ~~Custom paged grid widget (Gsk render nodes, spring page snapping, search)~~ (done).
 3. ~~Folders and drag & drop~~ (done, including rename/delete, in-folder reordering, dragging out and cross-page drag in the main grid).
-4. ~~Wallpaper blur~~ (done: GPU `GskBlurNode`, cached texture, scrim, fade-in); folder backdrop glass still pending.
+4. ~~Wallpaper blur + folder glass backdrop~~ (done: GPU `GskBlurNode` for the wallpaper, the same texture behind a rounded clip for the folder panel).
 5. Pinyin search, icon theming polish, packaging (Flatpak, AUR, deb).
 
 See [docs/tech-route.md](docs/tech-route.md) for the reasoning behind these choices.

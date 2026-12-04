@@ -363,6 +363,7 @@ struct State {
     fps: f64,
     frame_ms: f64,
     fps_last_us: i64,
+    wallpaper: Option<gdk::Texture>,
     selected: Option<usize>,
     hovered: Option<usize>,
     mode: GridMode,
@@ -406,6 +407,7 @@ impl Default for State {
             fps: 0.0,
             frame_ms: 0.0,
             fps_last_us: 0,
+            wallpaper: None,
             selected: None,
             hovered: None,
             mode: GridMode::Main,
@@ -705,6 +707,12 @@ impl PodiumGrid {
 
     pub fn set_change_callback(&self, callback: impl Fn(GridChange) + 'static) {
         self.imp().state.borrow_mut().on_change = Some(Rc::new(callback));
+    }
+
+    /// The already-blurred wallpaper texture, used by the folder glass panel.
+    pub fn set_wallpaper(&self, texture: Option<gdk::Texture>) {
+        self.imp().state.borrow_mut().wallpaper = texture;
+        self.queue_draw();
     }
 
     /// Called when the user clicks empty space in the main grid.
@@ -1817,13 +1825,63 @@ impl PodiumGrid {
     ) {
         let panel = panel_rect(width, height);
         let border = gdk::RGBA::new(1.0, 1.0, 1.0, 0.10);
-        draw_rounded_rect(
-            snapshot,
-            &panel,
-            28.0,
-            (0.13, 0.13, 0.16, 0.96),
-            Some((1.0, border)),
+        let radius = 28.0;
+        let outline = gsk::RoundedRect::from_rect(
+            graphene::Rect::new(
+                panel.x as f32,
+                panel.y as f32,
+                panel.w as f32,
+                panel.h as f32,
+            ),
+            radius as f32,
         );
+
+        if let Some(wallpaper) = &state.wallpaper {
+            // Frosted glass: the same blurred wallpaper behind a rounded clip,
+            // so the panel reads as a sheet of glass over the desktop.
+            snapshot.append_outset_shadow(
+                &outline,
+                &gdk::RGBA::new(0.0, 0.0, 0.0, 0.45),
+                0.0,
+                10.0,
+                0.0,
+                28.0,
+            );
+            snapshot.save();
+            snapshot.push_rounded_clip(&outline);
+            let texture_width = f64::from(wallpaper.width());
+            let texture_height = f64::from(wallpaper.height());
+            if texture_width > 0.0 && texture_height > 0.0 {
+                let scale = (width / texture_width).max(height / texture_height);
+                let dx = (width - texture_width * scale) / 2.0;
+                let dy = (height - texture_height * scale) / 2.0;
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(dx as f32, dy as f32));
+                snapshot.scale(scale as f32, scale as f32);
+                snapshot.append_texture(
+                    wallpaper,
+                    &graphene::Rect::new(0.0, 0.0, texture_width as f32, texture_height as f32),
+                );
+                snapshot.restore();
+            }
+            snapshot.pop();
+            snapshot.restore();
+            draw_rounded_rect(
+                snapshot,
+                &panel,
+                radius,
+                (0.09, 0.09, 0.12, 0.42),
+                Some((1.0, border)),
+            );
+        } else {
+            draw_rounded_rect(
+                snapshot,
+                &panel,
+                radius,
+                (0.13, 0.13, 0.16, 0.96),
+                Some((1.0, border)),
+            );
+        }
 
         if let GridMode::Folder { title } = &state.mode {
             let layout = self.title_layout(title);

@@ -579,6 +579,9 @@ fn install_wallpaper(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
         source
     };
 
+    if let Some(grid) = state.grid.borrow().as_ref() {
+        grid.set_wallpaper(Some(texture.clone()));
+    }
     if let Some(backdrop) = state.backdrop.borrow().as_ref() {
         backdrop.set_texture(Some(texture));
         // Fade the backdrop in so the wallpaper does not pop after startup.

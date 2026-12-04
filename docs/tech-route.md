@@ -428,9 +428,14 @@ M3 的两个实现细节：
 （图标区域之外的 36pt 内边距）0.8s 翻一页，目标自动落在新页首/末格；拖出面板仍然是移回主网格。
 主网格和文件夹面板共用同一套边缘翻页计时。
 
+**文件夹玻璃面板（2026-12-04）**：壁纸纹理生成后同时交给网格（`set_wallpaper`）。文件夹面板
+不再是纯色遮罩，而是把同一张已模糊的壁纸按 cover 画进 `push_rounded_clip` 的圆角区域，叠
+`append_outset_shadow` 的柔和投影和 10% 白色描边，再盖一层 42% 暗色 tint。因为纹理本身已经
+在 GPU 上模糊过，面板每帧只是裁切贴图，没有额外的全屏模糊开销；没有壁纸时回退到原来的纯色面板。
+
 **未实现（按下一步顺序）**：
 
-1. 文件夹面板的玻璃背景（render_texture + blur node）
+1. 壁纸纹理在分辨率/尺寸变化后重建
 2. 壁纸背景 + 模糊、文件夹背景快照（`gsk_renderer_render_texture`）
 3. GlobalShortcuts portal 自动注册（当前用合成器 keybind 调 `podium toggle`，见 docs/hotkey.md）
 4. 图标缓存落盘、pinyin 搜索、打包
