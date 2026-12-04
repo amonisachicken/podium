@@ -13,6 +13,7 @@
 
 mod grid;
 mod icons;
+mod plank;
 mod search;
 mod wallpaper;
 

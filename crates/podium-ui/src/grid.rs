@@ -54,9 +54,9 @@ const PAGE_SCROLL_SNAP_PX: f64 = 0.5;
 const FOLDER_ANIM_DURATION: Duration = Duration::from_millis(240);
 
 /// Rubber-band give when swiping past the first/last page, in page fractions.
-const EDGE_OVERSHOOT: f64 = 0.07;
-const EDGE_RESISTANCE: f64 = 0.32;
-const EDGE_BOUNCE_DURATION: Duration = Duration::from_millis(180);
+const EDGE_OVERSHOOT: f64 = 0.03;
+const EDGE_RESISTANCE: f64 = 0.08;
+const EDGE_BOUNCE_DURATION: Duration = Duration::from_millis(480);
 
 /// Neighbour icons slide to their new cell with LaunchNext's hover motion:
 /// 0.45 s with cubic-bezier(0.25, 1.0, 0.35, 1.0).
@@ -1217,7 +1217,12 @@ impl PodiumGrid {
     }
 
     fn handle_secondary_click(&self, x: f64, y: f64) {
-        let (index, name, folder) = {
+        enum Target {
+            Folder(usize, String, ResolvedFolder),
+            App(usize, Arc<AppEntry>),
+        }
+
+        let target = {
             let state = self.imp().state.borrow();
             if !state.mode.is_main() {
                 return;
@@ -1227,15 +1232,26 @@ impl PodiumGrid {
             };
             match state.visible.get(index) {
                 Some(ResolvedItem::Folder(folder)) => {
-                    (index, folder.slot.name.clone(), folder.clone())
+                    Target::Folder(index, folder.slot.name.clone(), folder.clone())
                 }
+                Some(ResolvedItem::App(app)) => Target::App(index, app.entry.clone()),
                 _ => return,
             }
         };
-        self.show_folder_menu(index, &name, &folder, x, y);
+
+        match target {
+            Target::Folder(index, name, folder) => {
+                self.show_folder_menu(index, &name, &folder, x, y);
+            }
+            Target::App(_index, app) => {
+                if let Some(dock) = crate::plank::Plank::detect() {
+                    self.show_app_menu(app, dock, x, y);
+                }
+            }
+        }
     }
 
-    fn show_folder_menu(&self, index: usize, name: &str, folder: &ResolvedFolder, x: f64, y: f64) {
+    fn menu_popover(&self, x: f64, y: f64) -> (gtk::Popover, gtk::Box) {
         if let Some(previous) = self.imp().state.borrow_mut().context_menu.take() {
             previous.unparent();
         }
@@ -1272,6 +1288,46 @@ impl PodiumGrid {
         menu.set_margin_start(6);
         menu.set_margin_end(6);
 
+        popover.set_child(Some(&menu));
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+
+        {
+            let grid = self.clone();
+            popover.connect_closed(move |popover| {
+                popover.unparent();
+                grid.imp().state.borrow_mut().context_menu = None;
+            });
+        }
+
+        self.imp().state.borrow_mut().context_menu = Some(popover.clone());
+        (popover, menu)
+    }
+
+    fn show_app_menu(&self, app: Arc<AppEntry>, dock: crate::plank::Plank, x: f64, y: f64) {
+        let (popover, menu) = self.menu_popover(x, y);
+        let pinned = dock.is_pinned(&app.source);
+        let pin = menu_button(if pinned {
+            "Already in Dock"
+        } else {
+            "Keep in Dock"
+        });
+        pin.set_sensitive(!pinned);
+        {
+            let popover = popover.clone();
+            pin.connect_clicked(move |_| {
+                popover.popdown();
+                match dock.pin(&app.source) {
+                    Ok(path) => debug_log(&format!("pinned to Plank: {}", path.display())),
+                    Err(error) => eprintln!("podium: failed to pin to Plank: {error}"),
+                }
+            });
+        }
+        menu.append(&pin);
+        popover.popup();
+    }
+
+    fn show_folder_menu(&self, index: usize, name: &str, folder: &ResolvedFolder, x: f64, y: f64) {
+        let (popover, menu) = self.menu_popover(x, y);
         let open = menu_button("Open");
         let rename = menu_button("Rename…");
         let remove = menu_button("Dissolve Folder");
@@ -1315,18 +1371,6 @@ impl PodiumGrid {
         menu.append(&rename);
         menu.append(&separator());
         menu.append(&remove);
-        popover.set_child(Some(&menu));
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-
-        {
-            let grid = self.clone();
-            popover.connect_closed(move |popover| {
-                popover.unparent();
-                grid.imp().state.borrow_mut().context_menu = None;
-            });
-        }
-
-        self.imp().state.borrow_mut().context_menu = Some(popover.clone());
         popover.popup();
     }
 

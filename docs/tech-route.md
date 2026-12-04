@@ -460,6 +460,16 @@ CSS 解析错误会通过 `connect_parsing_error` 打印。搜索文字用 `#fff
 **display provider** 上（而不是 widget provider），因为 widget provider 不会作用到 Entry 的
 `text`/`placeholder`/`selection` 子节点，之前文字仍是主题的深色，只有显示层 provider 能盖住。
 
+**Plank 集成（2026-12-04）**：安装 Plank 时（检测 GSettings schema、`~/.config/plank/dock1`
+下的 keyfile、或 PATH 里的 `plank`）在应用图标右键菜单里加一项 "Keep in Dock"。Plank 的现代版本
+把条目列表存在 GSettings `net.launchpad.plank.dock.settings` 的
+`/net/launchpad/plank/docks/dock1/` 路径、键 `dock-items`（`.dockitem` 文件名数组），单个条目
+是 `~/.config/plank/dock1/launchers/*.dockitem`，内容为
+`[PlankDockItemPreferences]\nLauncher=file:///…/app.desktop`。固定流程：按 desktop 文件名生成
+去重的 `.dockitem`（已存在同 Launcher 则复用），写文件后 append 到 `dock-items`；老版本没有
+schema 时退回改 `settings` 里的 `DockItems=` 行。只认默认 `dock1`；按 KISS 不做取消固定。
+GSettings 改动会触发 Plank 的 settings 监听，所以运行中的 dock 会即时出现新图标。
+
 **首尾页的回弹（2026-12-04）**：触摸板滑到第一页再往左 / 最后一页再往右时，位置允许越过边界
 `EDGE_OVERSHOOT = 0.07` 页，超出部分按 `EDGE_RESISTANCE = 0.32` 衰减，松手后弹回边界；滚轮在
 边界处触发 180ms 的 `sin` 曲线小回弹（`step_edge_bounce`），看起来像"划不动"。绘制时页位置
