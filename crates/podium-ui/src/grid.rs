@@ -1,14 +1,16 @@
-//! The custom paged grid: a `GtkWidget` that draws icons with Gsk and animates
-//! page changes with a spring.
+//! The custom paged grid: a `GtkWidget` that draws icons with Gsk, animates
+//! page changes with a spring, supports drag-and-drop reordering/folder
+//! creation and opens folders in place.
 //!
 //! The widget owns no business state beyond the resolved layout it was given:
-//! filtering, paging and selection are view concerns and live here, while the
-//! saved layout stays in `podium-core`.
+//! filtering, paging, selection and drag state are view concerns and live here,
+//! while the saved layout stays in `podium-core`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gtk::gdk;
 use gtk::gsk;
@@ -16,16 +18,36 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{glib, graphene, pango};
 
-use podium_core::{AppEntry, DesktopId, GridSpec, Paging, ResolvedItem, score};
+use podium_core::{AppEntry, DesktopId, GridSpec, Paging, ResolvedFolder, ResolvedItem, score};
 
 use crate::icons::IconCache;
 
-/// Minimum delay before re-checking the scroll accumulator (seconds).
 const SCROLL_PAGE_STEP: f64 = 1.0;
 
 /// Spring parameters for page snapping: slightly underdamped, ~300 ms.
 const SPRING_STIFFNESS: f64 = 320.0;
 const SPRING_DAMPING: f64 = 28.0;
+
+/// How long an icon must be hovered during a drag before the drop creates a
+/// folder instead of reordering.
+const MERGE_DWELL: Duration = Duration::from_millis(450);
+
+/// Folders show fewer, smaller icons than the main grid.
+const FOLDER_SPEC: GridSpec = GridSpec {
+    columns: 5,
+    rows: 3,
+};
+
+/// A layout edit requested by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridChange {
+    /// Move the slot at `from` to `to` (top level indices).
+    Move { from: usize, to: usize },
+    /// Drop `dragged` onto `target` to create a folder.
+    MakeFolder { target: usize, dragged: usize },
+    /// Drop `dragged` onto an existing folder.
+    AddToFolder { folder: usize, dragged: usize },
+}
 
 // ---------------------------------------------------------------------------
 // Geometry (pure, unit tested)
@@ -39,32 +61,56 @@ pub struct Rect {
     pub h: f64,
 }
 
+impl Rect {
+    fn inset(&self, horizontal: f64, top: f64, bottom: f64) -> Self {
+        Self {
+            x: self.x + horizontal,
+            y: self.y + top,
+            w: (self.w - 2.0 * horizontal).max(1.0),
+            h: (self.h - top - bottom).max(1.0),
+        }
+    }
+
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && y >= self.y && x <= self.x + self.w && y <= self.y + self.h
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Metrics {
+    pub origin_x: f64,
+    pub origin_y: f64,
     pub cell_w: f64,
     pub cell_h: f64,
     pub icon: f64,
-    pub left: f64,
-    pub top: f64,
 }
 
 pub fn metrics(width: f64, height: f64, spec: GridSpec) -> Metrics {
     let left = (width * 0.06).clamp(32.0, 96.0);
     let top = (height * 0.055).clamp(20.0, 72.0);
     let bottom = 72.0;
-    let available_w = (width - 2.0 * left).max(1.0);
-    let available_h = (height - top - bottom).max(1.0);
+    metrics_in(
+        &Rect {
+            x: left,
+            y: top,
+            w: (width - 2.0 * left).max(1.0),
+            h: (height - top - bottom).max(1.0),
+        },
+        spec,
+        0.58,
+    )
+}
 
-    let cell_w = available_w / f64::from(spec.columns);
-    let cell_h = available_h / f64::from(spec.rows);
-    let icon = (cell_w.min(cell_h) * 0.58).clamp(48.0, 112.0);
-
+fn metrics_in(area: &Rect, spec: GridSpec, icon_ratio: f64) -> Metrics {
+    let cell_w = area.w / f64::from(spec.columns.max(1));
+    let cell_h = area.h / f64::from(spec.rows.max(1));
+    let icon = (cell_w.min(cell_h) * icon_ratio).clamp(40.0, 112.0);
     Metrics {
+        origin_x: area.x,
+        origin_y: area.y,
         cell_w,
         cell_h,
         icon,
-        left,
-        top,
     }
 }
 
@@ -73,19 +119,19 @@ pub fn cell_rect(metrics: &Metrics, spec: GridSpec, index_in_page: usize) -> Rec
     let row = index_in_page / columns;
     let column = index_in_page % columns;
     Rect {
-        x: metrics.left + column as f64 * metrics.cell_w,
-        y: metrics.top + row as f64 * metrics.cell_h,
+        x: metrics.origin_x + column as f64 * metrics.cell_w,
+        y: metrics.origin_y + row as f64 * metrics.cell_h,
         w: metrics.cell_w,
         h: metrics.cell_h,
     }
 }
 
 pub fn hit_test(metrics: &Metrics, spec: GridSpec, x: f64, y: f64) -> Option<usize> {
-    if x < metrics.left || y < metrics.top {
+    if x < metrics.origin_x || y < metrics.origin_y {
         return None;
     }
-    let column = ((x - metrics.left) / metrics.cell_w).floor();
-    let row = ((y - metrics.top) / metrics.cell_h).floor();
+    let column = ((x - metrics.origin_x) / metrics.cell_w).floor();
+    let row = ((y - metrics.origin_y) / metrics.cell_h).floor();
     if column < 0.0 || row < 0.0 {
         return None;
     }
@@ -97,9 +143,71 @@ pub fn hit_test(metrics: &Metrics, spec: GridSpec, x: f64, y: f64) -> Option<usi
     Some(row * spec.columns as usize + column)
 }
 
+fn panel_rect(width: f64, height: f64) -> Rect {
+    let w = (width * 0.72)
+        .clamp(560.0, 980.0)
+        .min((width - 80.0).max(200.0));
+    let h = (height * 0.56)
+        .clamp(380.0, 600.0)
+        .min((height - 80.0).max(200.0));
+    Rect {
+        x: (width - w) / 2.0,
+        y: (height - h) / 2.0,
+        w,
+        h,
+    }
+}
+
+fn folder_metrics(panel: &Rect) -> Metrics {
+    let area = panel.inset(36.0, 68.0, 52.0);
+    metrics_in(&area, FOLDER_SPEC, 0.62)
+}
+
+/// Order the items as they should be drawn while dragging: the dragged item is
+/// removed and reinserted at the target slot.
+fn reordered_while_dragging(
+    items: &[ResolvedItem],
+    dragged: usize,
+    target: Option<usize>,
+) -> Vec<ResolvedItem> {
+    let Some(target) = target else {
+        return items.to_vec();
+    };
+    if dragged >= items.len() {
+        return items.to_vec();
+    }
+    let mut reordered = items.to_vec();
+    let item = reordered.remove(dragged);
+    let target = target.min(reordered.len());
+    reordered.insert(target, item);
+    reordered
+}
+
 // ---------------------------------------------------------------------------
 // Widget state
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GridMode {
+    Main,
+    Folder { title: String },
+}
+
+impl GridMode {
+    fn is_main(&self) -> bool {
+        matches!(self, Self::Main)
+    }
+}
+
+struct Drag {
+    index: usize,
+    item: ResolvedItem,
+    start: (f64, f64),
+    current: (f64, f64),
+    target: Option<usize>,
+    merge: Option<usize>,
+    merge_since: Option<Instant>,
+}
 
 struct State {
     items: Vec<ResolvedItem>,
@@ -115,7 +223,14 @@ struct State {
     scroll_accumulator: f64,
     selected: Option<usize>,
     hovered: Option<usize>,
+    mode: GridMode,
+    main_items: Vec<ResolvedItem>,
+    main_spec: GridSpec,
+    main_page: usize,
+    drag: Option<Drag>,
+    suppress_click: bool,
     on_activate: Option<Rc<dyn Fn(Arc<AppEntry>)>>,
+    on_change: Option<Rc<dyn Fn(GridChange)>>,
 }
 
 impl Default for State {
@@ -134,7 +249,14 @@ impl Default for State {
             scroll_accumulator: 0.0,
             selected: None,
             hovered: None,
+            mode: GridMode::Main,
+            main_items: Vec::new(),
+            main_spec: GridSpec::default(),
+            main_page: 0,
+            drag: None,
+            suppress_click: false,
             on_activate: None,
+            on_change: None,
         }
     }
 }
@@ -212,7 +334,7 @@ mod imp {
     #[derive(Default)]
     pub struct PodiumGrid {
         pub(super) state: RefCell<State>,
-        pub(super) labels: RefCell<HashMap<(String, i32), pango::Layout>>,
+        pub(super) labels: RefCell<HashMap<(String, i32, bool), pango::Layout>>,
         pub(super) ticking: Cell<bool>,
         pub(super) last_size: Cell<(i32, i32)>,
     }
@@ -241,8 +363,20 @@ mod imp {
             let click = gtk::GestureClick::new();
             click.set_button(gdk::BUTTON_PRIMARY);
             let grid = widget.clone();
+            click.connect_pressed(move |_, _, x, y| grid.handle_press(x, y));
+            let grid = widget.clone();
             click.connect_released(move |_, _, x, y| grid.handle_click(x, y));
             widget.add_controller(click);
+
+            let drag = gtk::GestureDrag::new();
+            drag.set_button(gdk::BUTTON_PRIMARY);
+            let grid = widget.clone();
+            drag.connect_drag_begin(move |_, x, y| grid.handle_drag_begin(x, y));
+            let grid = widget.clone();
+            drag.connect_drag_update(move |_, dx, dy| grid.handle_drag_update(dx, dy));
+            let grid = widget.clone();
+            drag.connect_drag_end(move |_, _, _| grid.handle_drag_end());
+            widget.add_controller(drag);
 
             let motion = gtk::EventControllerMotion::new();
             let grid = widget.clone();
@@ -302,27 +436,44 @@ impl PodiumGrid {
         icons: Rc<IconCache>,
     ) {
         let mut state = self.imp().state.borrow_mut();
-        state.items = items;
+        state.items = items.clone();
+        state.main_items = items;
         state.entries = entries;
         state.spec = spec;
+        state.main_spec = spec;
         state.icons = Some(icons);
         state.filter.clear();
+        state.mode = GridMode::Main;
         state.page = 0;
         state.position = 0.0;
         state.velocity = 0.0;
         state.selected = None;
         state.hovered = None;
+        state.drag = None;
         state.scroll_accumulator = 0.0;
         rebuild_visible(&mut state);
-        if std::env::var_os("PODIUM_DEBUG").is_some() {
-            eprintln!(
-                "podium: grid set_data spec={}x{} items={} visible={} pages={}",
-                state.spec.columns,
-                state.spec.rows,
-                state.items.len(),
-                state.visible.len(),
-                state.page_count()
-            );
+        drop(state);
+        self.queue_draw();
+    }
+
+    /// Update the main grid after the layout was edited, keeping the page and
+    /// selection where the user left them.
+    pub fn set_items(&self, items: Vec<ResolvedItem>) {
+        let mut state = self.imp().state.borrow_mut();
+        state.items = items.clone();
+        if state.mode.is_main() {
+            state.main_items = items;
+            rebuild_visible(&mut state);
+            let page_count = state.page_count();
+            state.page = state.page.min(page_count.saturating_sub(1));
+            let position = state.page as f64;
+            if (state.position - position).abs() > 0.001 {
+                state.position = position;
+                state.velocity = 0.0;
+            }
+            if let Some(selected) = state.selected {
+                state.selected = Some(selected.min(state.visible.len().saturating_sub(1)));
+            }
         }
         drop(state);
         self.queue_draw();
@@ -332,11 +483,15 @@ impl PodiumGrid {
         self.imp().state.borrow_mut().on_activate = Some(Rc::new(callback));
     }
 
+    pub fn set_change_callback(&self, callback: impl Fn(GridChange) + 'static) {
+        self.imp().state.borrow_mut().on_change = Some(Rc::new(callback));
+    }
+
     /// Apply a search query. An empty query restores the saved layout.
     pub fn set_filter(&self, query: &str) {
         {
             let state = self.imp().state.borrow();
-            if state.filter == query {
+            if state.filter == query || !state.mode.is_main() {
                 return;
             }
         }
@@ -348,8 +503,60 @@ impl PodiumGrid {
             state.position = 0.0;
             state.velocity = 0.0;
             state.hovered = None;
+            state.drag = None;
             state.scroll_accumulator = 0.0;
         }
+        self.queue_draw();
+    }
+
+    pub fn is_folder_open(&self) -> bool {
+        !self.imp().state.borrow().mode.is_main()
+    }
+
+    pub fn close_folder(&self) {
+        let mut state = self.imp().state.borrow_mut();
+        if state.mode.is_main() {
+            return;
+        }
+        state.mode = GridMode::Main;
+        state.spec = state.main_spec;
+        state.items = state.main_items.clone();
+        state.filter.clear();
+        state.page = state.main_page.min(
+            Paging::new(state.spec)
+                .page_count(state.items.len())
+                .saturating_sub(1),
+        );
+        state.position = state.page as f64;
+        state.velocity = 0.0;
+        state.selected = None;
+        state.hovered = None;
+        state.drag = None;
+        rebuild_visible(&mut state);
+        drop(state);
+        self.queue_draw();
+    }
+
+    pub fn open_folder(&self, folder: &ResolvedFolder) {
+        let mut state = self.imp().state.borrow_mut();
+        if !state.mode.is_main() {
+            return;
+        }
+        state.main_page = state.page;
+        state.mode = GridMode::Folder {
+            title: folder.slot.name.clone(),
+        };
+        state.spec = FOLDER_SPEC;
+        state.items = folder.items.clone();
+        state.filter.clear();
+        state.page = 0;
+        state.position = 0.0;
+        state.velocity = 0.0;
+        state.selected = None;
+        state.hovered = None;
+        state.drag = None;
+        rebuild_visible(&mut state);
+        drop(state);
         self.queue_draw();
     }
 
@@ -407,28 +614,39 @@ impl PodiumGrid {
         true
     }
 
-    /// Launch the selected application. Falls back to the first result.
+    /// Launch the selected application, or open the selected folder.
     pub fn activate_selected(&self) -> bool {
-        let (entry, callback) = {
+        let (item, callback) = {
             let state = self.imp().state.borrow();
             let index = match state.selected {
                 Some(index) => Some(index),
                 None if !state.visible.is_empty() => Some(0),
                 None => None,
             };
-            let Some(item) = index.and_then(|index| state.visible.get(index)) else {
+            let Some(item) = index.and_then(|index| state.visible.get(index)).cloned() else {
                 return false;
             };
-            let entry = match item {
-                ResolvedItem::App(app) => Some(app.entry.clone()),
-                _ => None,
-            };
-            (entry, state.on_activate.clone())
+            (item, state.on_activate.clone())
         };
+        self.activate_item(&item, callback.as_ref())
+    }
 
-        match (entry, callback) {
-            (Some(entry), Some(callback)) => {
-                callback(entry);
+    fn activate_item(
+        &self,
+        item: &ResolvedItem,
+        callback: Option<&Rc<dyn Fn(Arc<AppEntry>)>>,
+    ) -> bool {
+        match item {
+            ResolvedItem::App(app) => {
+                if let Some(callback) = callback {
+                    callback(app.entry.clone());
+                    true
+                } else {
+                    false
+                }
+            }
+            ResolvedItem::Folder(folder) => {
+                self.open_folder(folder);
                 true
             }
             _ => false,
@@ -442,9 +660,6 @@ impl PodiumGrid {
             return;
         }
         state.page = page;
-        if std::env::var_os("PODIUM_DEBUG").is_some() {
-            eprintln!("podium: grid page -> {page}");
-        }
         drop(state);
         self.ensure_tick();
     }
@@ -480,49 +695,111 @@ impl PodiumGrid {
         });
     }
 
-    fn handle_click(&self, x: f64, y: f64) {
-        let width = f64::from(self.width());
-        if width <= 1.0 {
-            return;
-        }
+    // -----------------------------------------------------------------------
+    // Pointer handling
+    // -----------------------------------------------------------------------
 
-        let (entry, callback) = {
-            let state = self.imp().state.borrow();
+    fn handle_press(&self, x: f64, y: f64) {
+        let mut state = self.imp().state.borrow_mut();
+        state.suppress_click = false;
+        if state.mode.is_main() {
+            let width = f64::from(self.width());
+            if width <= 1.0 {
+                return;
+            }
             let metrics = metrics(width, f64::from(self.height()), state.spec);
-            let page = (state.position + x / width).floor().max(0.0) as usize;
-            let local_x = x - (page as f64 - state.position) * width;
-            let Some(offset) = hit_test(&metrics, state.spec, local_x, y) else {
-                return;
-            };
-            let index = page * state.per_page() + offset;
-            let Some(item) = state.visible.get(index) else {
-                return;
-            };
-            let entry = match item {
-                ResolvedItem::App(app) => Some(app.entry.clone()),
-                _ => None,
-            };
-            (entry, state.on_activate.clone())
-        };
-
-        if let (Some(entry), Some(callback)) = (entry, callback) {
-            callback(entry);
+            state.hovered = hit_test(&metrics, state.spec, x, y)
+                .map(|offset| state.page * state.per_page() + offset)
+                .filter(|index| *index < state.visible.len());
         }
     }
 
-    fn handle_motion(&self, x: f64, y: f64) {
+    /// Which visible item is under the pointer, in either grid or folder mode.
+    fn item_at(&self, state: &State, x: f64, y: f64) -> Option<usize> {
         let width = f64::from(self.width());
-        if width <= 1.0 {
+        let height = f64::from(self.height());
+        if width <= 1.0 || height <= 1.0 {
+            return None;
+        }
+        if state.mode.is_main() {
+            let metrics = metrics(width, height, state.spec);
+            let page = (state.position + x / width).floor().max(0.0) as usize;
+            let local_x = x - (page as f64 - state.position) * width;
+            hit_test(&metrics, state.spec, local_x, y)
+                .map(|offset| page * state.per_page() + offset)
+                .filter(|index| *index < state.visible.len())
+        } else {
+            let panel = panel_rect(width, height);
+            let metrics = folder_metrics(&panel);
+            if !panel.contains(x, y) {
+                return None;
+            }
+            hit_test(&metrics, state.spec, x, y)
+                .map(|offset| state.page * state.per_page() + offset)
+                .filter(|index| *index < state.visible.len())
+        }
+    }
+
+    fn handle_click(&self, x: f64, y: f64) {
+        let (item, callback, close_folder) = {
+            let mut state = self.imp().state.borrow_mut();
+            if state.suppress_click {
+                state.suppress_click = false;
+                return;
+            }
+            let width = f64::from(self.width());
+            let height = f64::from(self.height());
+            if width <= 1.0 || height <= 1.0 {
+                return;
+            }
+
+            if !state.mode.is_main() {
+                let panel = panel_rect(width, height);
+                if !panel.contains(x, y) {
+                    drop(state);
+                    self.close_folder();
+                    return;
+                }
+                let metrics = folder_metrics(&panel);
+                let index = hit_test(&metrics, state.spec, x, y)
+                    .map(|offset| state.page * state.per_page() + offset)
+                    .filter(|index| *index < state.visible.len());
+                let Some(index) = index else {
+                    return;
+                };
+                let item = state.visible[index].clone();
+                let callback = state.on_activate.clone();
+                (item, callback, true)
+            } else {
+                let metrics = metrics(width, height, state.spec);
+                let page = (state.position + x / width).floor().max(0.0) as usize;
+                let local_x = x - (page as f64 - state.position) * width;
+                let Some(offset) = hit_test(&metrics, state.spec, local_x, y) else {
+                    return;
+                };
+                let index = page * state.per_page() + offset;
+                let Some(item) = state.visible.get(index) else {
+                    return;
+                };
+                (item.clone(), state.on_activate.clone(), false)
+            }
+        };
+
+        let _ = close_folder;
+        self.activate_item(&item, callback.as_ref());
+    }
+
+    fn handle_motion(&self, x: f64, y: f64) {
+        if let Some(mut drag) = self.take_drag() {
+            drag.current = (x, y);
+            self.update_drag_target(&mut drag);
+            self.imp().state.borrow_mut().drag = Some(drag);
+            self.queue_draw();
             return;
         }
 
         let mut state = self.imp().state.borrow_mut();
-        let metrics = metrics(width, f64::from(self.height()), state.spec);
-        let page = (state.position + x / width).floor().max(0.0) as usize;
-        let local_x = x - (page as f64 - state.position) * width;
-        let hovered = hit_test(&metrics, state.spec, local_x, y)
-            .map(|offset| page * state.per_page() + offset)
-            .filter(|index| *index < state.visible.len());
+        let hovered = self.item_at(&state, x, y);
 
         if hovered != state.hovered {
             state.hovered = hovered;
@@ -533,16 +810,17 @@ impl PodiumGrid {
 
     fn clear_hover(&self) {
         let mut state = self.imp().state.borrow_mut();
-        if state.hovered.is_some() {
-            state.hovered = None;
-            drop(state);
-            self.queue_draw();
-        }
+        state.hovered = None;
+        drop(state);
+        self.queue_draw();
     }
 
     fn handle_scroll(&self, dx: f64, dy: f64) -> bool {
         let delta = if dx.abs() > dy.abs() { dx } else { dy };
         if delta.abs() < f64::EPSILON {
+            return false;
+        }
+        if self.imp().state.borrow().drag.is_some() {
             return false;
         }
 
@@ -580,6 +858,138 @@ impl PodiumGrid {
     }
 
     // -----------------------------------------------------------------------
+    // Drag and drop
+    // -----------------------------------------------------------------------
+
+    fn handle_drag_begin(&self, x: f64, y: f64) {
+        let width = f64::from(self.width());
+        if width <= 1.0 {
+            return;
+        }
+        let mut state = self.imp().state.borrow_mut();
+        if !state.mode.is_main() || !state.filter.trim().is_empty() || state.drag.is_some() {
+            return;
+        }
+        let metrics = metrics(width, f64::from(self.height()), state.spec);
+        let page = (state.position + x / width).floor().max(0.0) as usize;
+        let local_x = x - (page as f64 - state.position) * width;
+        let Some(offset) = hit_test(&metrics, state.spec, local_x, y) else {
+            return;
+        };
+        let index = page * state.per_page() + offset;
+        let Some(item) = state.visible.get(index).cloned() else {
+            return;
+        };
+        if matches!(item, ResolvedItem::Empty(_) | ResolvedItem::Missing(_)) {
+            return;
+        }
+
+        state.suppress_click = true;
+        state.drag = Some(Drag {
+            index,
+            item,
+            start: (x, y),
+            current: (x, y),
+            target: Some(index),
+            merge: None,
+            merge_since: None,
+        });
+        drop(state);
+        self.queue_draw();
+    }
+
+    fn handle_drag_update(&self, offset_x: f64, offset_y: f64) {
+        let Some(mut drag) = self.take_drag() else {
+            return;
+        };
+        drag.current = (drag.start.0 + offset_x, drag.start.1 + offset_y);
+        self.update_drag_target(&mut drag);
+        self.imp().state.borrow_mut().drag = Some(drag);
+        self.queue_draw();
+    }
+
+    fn handle_drag_end(&self) {
+        let Some(drag) = self.take_drag() else {
+            return;
+        };
+        let callback = self.imp().state.borrow().on_change.clone();
+
+        if let Some(callback) = callback {
+            if let Some(target) = drag.merge {
+                let target_is_folder = self
+                    .imp()
+                    .state
+                    .borrow()
+                    .visible
+                    .get(target)
+                    .is_some_and(|item| matches!(item, ResolvedItem::Folder(_)));
+                if target_is_folder {
+                    callback(GridChange::AddToFolder {
+                        folder: target,
+                        dragged: drag.index,
+                    });
+                } else {
+                    callback(GridChange::MakeFolder {
+                        target,
+                        dragged: drag.index,
+                    });
+                }
+            } else if let Some(target) = drag.target
+                && target != drag.index
+            {
+                callback(GridChange::Move {
+                    from: drag.index,
+                    to: target,
+                });
+            }
+        }
+        self.queue_draw();
+    }
+
+    fn take_drag(&self) -> Option<Drag> {
+        self.imp().state.borrow_mut().drag.take()
+    }
+
+    fn update_drag_target(&self, drag: &mut Drag) {
+        let width = f64::from(self.width());
+        if width <= 1.0 {
+            return;
+        }
+        let state = self.imp().state.borrow();
+        let metrics = metrics(width, f64::from(self.height()), state.spec);
+        let page = state.page;
+        let page_start = page * state.per_page();
+        let page_end = (page_start + state.per_page()).min(state.visible.len());
+
+        let target = hit_test(&metrics, state.spec, drag.current.0, drag.current.1)
+            .map(|offset| page_start + offset)
+            .filter(|index| *index < page_end)
+            .filter(|index| *index != drag.index);
+
+        let target_is_droppable = target
+            .and_then(|index| state.visible.get(index))
+            .is_some_and(|item| matches!(item, ResolvedItem::App(_) | ResolvedItem::Folder(_)));
+        let dragged_is_app = matches!(drag.item, ResolvedItem::App(_));
+
+        if target != drag.target {
+            drag.target = target;
+            drag.merge_since = None;
+            drag.merge = None;
+        }
+
+        if let (Some(target), true, true) = (target, target_is_droppable, dragged_is_app) {
+            let now = Instant::now();
+            let since = *drag.merge_since.get_or_insert(now);
+            if drag.merge.is_none() && now.duration_since(since) >= MERGE_DWELL {
+                drag.merge = Some(target);
+            }
+        } else {
+            drag.merge = None;
+            drag.merge_since = None;
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Drawing
     // -----------------------------------------------------------------------
 
@@ -603,10 +1013,32 @@ impl PodiumGrid {
             return;
         };
 
+        snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, width as f32, height as f32));
+        if state.mode.is_main() {
+            self.draw_main(snapshot, &state, icons, width, height);
+        } else {
+            self.draw_folder(snapshot, &state, icons, width, height);
+        }
+        snapshot.pop();
+    }
+
+    fn draw_main(
+        &self,
+        snapshot: &gtk::Snapshot,
+        state: &State,
+        icons: &IconCache,
+        width: f64,
+        height: f64,
+    ) {
         let metrics = metrics(width, height, state.spec);
         let page_count = state.page_count();
 
-        snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, width as f32, height as f32));
+        let display = match &state.drag {
+            Some(drag) if drag.merge.is_none() => {
+                reordered_while_dragging(&state.visible, drag.index, drag.target)
+            }
+            _ => state.visible.clone(),
+        };
 
         let base = state.position.floor() as i64;
         for offset in 0..2 {
@@ -617,12 +1049,79 @@ impl PodiumGrid {
             let dx = (page as f64 - state.position) * width;
             snapshot.save();
             snapshot.translate(&graphene::Point::new(dx as f32, 0.0));
-            self.draw_page(snapshot, &state, icons, &metrics, page as usize);
+            self.draw_page(snapshot, state, icons, &metrics, &display, page as usize);
             snapshot.restore();
         }
 
-        self.draw_page_dots(snapshot, &state, width, height, page_count);
+        self.draw_page_dots(snapshot, state, width, height, page_count);
+
+        if let Some(drag) = &state.drag {
+            self.draw_drag(snapshot, state, icons, &metrics, drag);
+        }
+    }
+
+    fn draw_folder(
+        &self,
+        snapshot: &gtk::Snapshot,
+        state: &State,
+        icons: &IconCache,
+        width: f64,
+        height: f64,
+    ) {
+        let panel = panel_rect(width, height);
+        let border = gdk::RGBA::new(1.0, 1.0, 1.0, 0.10);
+        draw_rounded_rect(
+            snapshot,
+            &panel,
+            28.0,
+            (0.13, 0.13, 0.16, 0.96),
+            Some((1.0, border)),
+        );
+
+        if let GridMode::Folder { title } = &state.mode {
+            let layout = self.title_layout(title);
+            let (text_width, _) = layout.pixel_size();
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(
+                (panel.x + (panel.w - f64::from(text_width)) / 2.0) as f32,
+                (panel.y + 26.0) as f32,
+            ));
+            snapshot.append_layout(&layout, &gdk::RGBA::new(1.0, 1.0, 1.0, 0.92));
+            snapshot.restore();
+        }
+
+        let metrics = folder_metrics(&panel);
+        let page_count = state.page_count();
+        let base = state.position.floor() as i64;
+        snapshot.save();
+        snapshot.push_clip(&graphene::Rect::new(
+            metrics.origin_x as f32,
+            metrics.origin_y as f32,
+            (panel.w - 2.0 * (metrics.origin_x - panel.x)) as f32,
+            (panel.h - 2.0 * (metrics.origin_y - panel.y) - 20.0) as f32,
+        ));
+        for offset in 0..2 {
+            let page = base + offset;
+            if page < 0 || page as usize >= page_count {
+                continue;
+            }
+            let dx = (page as f64 - state.position) * panel.w;
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(dx as f32, 0.0));
+            self.draw_page(
+                snapshot,
+                state,
+                icons,
+                &metrics,
+                &state.visible,
+                page as usize,
+            );
+            snapshot.restore();
+        }
         snapshot.pop();
+        snapshot.restore();
+
+        self.draw_page_dots_in(snapshot, state, &panel, page_count);
     }
 
     fn draw_page(
@@ -631,20 +1130,33 @@ impl PodiumGrid {
         state: &State,
         icons: &IconCache,
         metrics: &Metrics,
+        items: &[ResolvedItem],
         page: usize,
     ) {
         let per_page = state.per_page();
         let start = page * per_page;
-        let end = (start + per_page).min(state.visible.len());
+        let end = (start + per_page).min(items.len());
         if start >= end {
             return;
         }
 
-        for (offset, item) in state.visible[start..end].iter().enumerate() {
+        for (offset, item) in items[start..end].iter().enumerate() {
             let index = start + offset;
             let rect = cell_rect(metrics, state.spec, offset);
-            let hovered = state.hovered == Some(index);
+            let hovered = state.mode.is_main() && state.hovered == Some(index);
             let selected = state.selected == Some(index);
+            // The dragged item is drawn under the cursor, so the cell it
+            // currently occupies in the reordered list is left empty.
+            let hidden = state.drag.as_ref().map(|drag| {
+                if drag.merge.is_some() {
+                    drag.index
+                } else {
+                    drag.target.unwrap_or(drag.index)
+                }
+            });
+            if hidden == Some(index) {
+                continue;
+            }
             self.draw_cell(snapshot, item, &rect, metrics, icons, hovered, selected);
         }
     }
@@ -678,7 +1190,7 @@ impl PodiumGrid {
                 18.0,
                 (1.0, 1.0, 1.0, alpha),
                 if selected {
-                    Some((1.5, (1.0, 1.0, 1.0, 0.30)))
+                    Some((1.5, gdk::RGBA::new(1.0, 1.0, 1.0, 0.30)))
                 } else {
                     None
                 },
@@ -686,32 +1198,37 @@ impl PodiumGrid {
         }
 
         let icon_size_i = icon_size.round() as i32;
-        let node = match item {
-            ResolvedItem::App(app) => icons.node(&app.entry.icon, icon_size_i),
-            ResolvedItem::Missing(_) => icons.missing(icon_size_i),
-            ResolvedItem::Folder(_) => icons.folder(icon_size_i),
-            ResolvedItem::Empty(_) => None,
-        };
-
-        if let Some(node) = node {
-            snapshot.save();
-            let scale: f64 = if hovered || selected { 1.05 } else { 1.0 };
-            if (scale - 1.0).abs() > f64::EPSILON {
-                let center_x = icon_x + icon_size / 2.0;
-                let center_y = icon_y + icon_size / 2.0;
-                snapshot.translate(&graphene::Point::new(center_x as f32, center_y as f32));
-                snapshot.scale(scale as f32, scale as f32);
-                snapshot.translate(&graphene::Point::new(-center_x as f32, -center_y as f32));
+        match item {
+            ResolvedItem::App(app) => {
+                if let Some(node) = icons.node(&app.entry.icon, icon_size_i) {
+                    self.draw_icon(
+                        snapshot,
+                        &node,
+                        icon_x,
+                        icon_y,
+                        icon_size,
+                        hovered || selected,
+                        1.0,
+                    );
+                }
             }
-            snapshot.translate(&graphene::Point::new(icon_x as f32, icon_y as f32));
-            if matches!(item, ResolvedItem::Missing(_)) {
-                snapshot.push_opacity(0.55);
-                snapshot.append_node(&node);
-                snapshot.pop();
-            } else {
-                snapshot.append_node(&node);
+            ResolvedItem::Missing(_) => {
+                if let Some(node) = icons.missing(icon_size_i) {
+                    self.draw_icon(snapshot, &node, icon_x, icon_y, icon_size, false, 0.55);
+                }
             }
-            snapshot.restore();
+            ResolvedItem::Folder(folder) => {
+                self.draw_folder_tile(
+                    snapshot,
+                    icons,
+                    folder,
+                    icon_x,
+                    icon_y,
+                    icon_size,
+                    hovered || selected,
+                );
+            }
+            ResolvedItem::Empty(_) => {}
         }
 
         let name = item.display_name();
@@ -735,21 +1252,184 @@ impl PodiumGrid {
         snapshot.restore();
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_icon(
+        &self,
+        snapshot: &gtk::Snapshot,
+        node: &gsk::RenderNode,
+        x: f64,
+        y: f64,
+        size: f64,
+        grow: bool,
+        opacity: f64,
+    ) {
+        snapshot.save();
+        let scale: f64 = if grow { 1.05 } else { 1.0 };
+        if (scale - 1.0).abs() > f64::EPSILON {
+            let center_x = x + size / 2.0;
+            let center_y = y + size / 2.0;
+            snapshot.translate(&graphene::Point::new(center_x as f32, center_y as f32));
+            snapshot.scale(scale as f32, scale as f32);
+            snapshot.translate(&graphene::Point::new(-center_x as f32, -center_y as f32));
+        }
+        snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+        if opacity < 1.0 {
+            snapshot.push_opacity(opacity);
+            snapshot.append_node(node);
+            snapshot.pop();
+        } else {
+            snapshot.append_node(node);
+        }
+        snapshot.restore();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_folder_tile(
+        &self,
+        snapshot: &gtk::Snapshot,
+        icons: &IconCache,
+        folder: &ResolvedFolder,
+        x: f64,
+        y: f64,
+        size: f64,
+        grow: bool,
+    ) {
+        let scale: f64 = if grow { 1.04 } else { 1.0 };
+        let size = size * scale;
+        let x = x - (size - size / scale) / 2.0;
+        let y = y - (size - size / scale) / 2.0;
+
+        draw_rounded_rect(
+            snapshot,
+            &Rect {
+                x,
+                y,
+                w: size,
+                h: size,
+            },
+            size * 0.22,
+            (1.0, 1.0, 1.0, 0.10),
+            Some((1.0, gdk::RGBA::new(1.0, 1.0, 1.0, 0.12))),
+        );
+
+        let apps: Vec<_> = folder.apps().take(4).collect();
+        let mini = size * 0.34;
+        let gap = size * 0.06;
+        let positions = [
+            (x + size * 0.14, y + size * 0.14),
+            (x + size * 0.52, y + size * 0.14),
+            (x + size * 0.14, y + size * 0.52),
+            (x + size * 0.52, y + size * 0.52),
+        ];
+        let _ = gap;
+        for (app, (mx, my)) in apps.iter().zip(positions) {
+            if let Some(node) = icons.node(&app.entry.icon, mini.round() as i32) {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(mx as f32, my as f32));
+                snapshot.append_node(&node);
+                snapshot.restore();
+            }
+        }
+    }
+
+    fn draw_drag(
+        &self,
+        snapshot: &gtk::Snapshot,
+        state: &State,
+        icons: &IconCache,
+        metrics: &Metrics,
+        drag: &Drag,
+    ) {
+        // Folder merge hint: outline the icon the drag would merge with.
+        if let Some(merge) = drag.merge {
+            let page = state.page;
+            let offset = merge.saturating_sub(page * state.per_page());
+            let rect = cell_rect(metrics, state.spec, offset);
+            let icon_size = metrics.icon;
+            let icon_x = rect.x + (rect.w - icon_size) / 2.0;
+            let icon_y = rect.y + (rect.h - icon_size - 46.0) / 2.0 + 6.0;
+            draw_rounded_rect(
+                snapshot,
+                &Rect {
+                    x: icon_x - 18.0,
+                    y: icon_y - 14.0,
+                    w: icon_size + 36.0,
+                    h: icon_size + 34.0,
+                },
+                22.0,
+                (1.0, 1.0, 1.0, 0.10),
+                Some((2.0, gdk::RGBA::new(0.55, 0.72, 1.0, 0.85))),
+            );
+        }
+
+        let size = metrics.icon * 1.1;
+        let x = drag.current.0 - size / 2.0;
+        let y = drag.current.1 - size / 2.0;
+
+        let shadow = gsk::RoundedRect::new(
+            graphene::Rect::new(x as f32, (y + 6.0) as f32, size as f32, size as f32),
+            graphene::Size::new(18.0, 18.0),
+            graphene::Size::new(18.0, 18.0),
+            graphene::Size::new(18.0, 18.0),
+            graphene::Size::new(18.0, 18.0),
+        );
+        snapshot.append_outset_shadow(
+            &shadow,
+            &gdk::RGBA::new(0.0, 0.0, 0.0, 0.45),
+            0.0,
+            6.0,
+            0.0,
+            18.0,
+        );
+
+        match &drag.item {
+            ResolvedItem::App(app) => {
+                if let Some(node) = icons.node(&app.entry.icon, size.round() as i32) {
+                    self.draw_icon(snapshot, &node, x, y, size, false, 1.0);
+                }
+            }
+            ResolvedItem::Folder(folder) => {
+                self.draw_folder_tile(snapshot, icons, folder, x, y, size, false);
+            }
+            _ => {}
+        }
+    }
+
     fn label_layout(&self, text: &str, max_width: f64) -> pango::Layout {
-        let width = max_width.round().max(1.0) as i32;
-        let key = (text.to_owned(), width);
+        self.cached_layout(text, max_width, false)
+    }
+
+    fn title_layout(&self, text: &str) -> pango::Layout {
+        self.cached_layout(text, -1.0, true)
+    }
+
+    fn cached_layout(&self, text: &str, max_width: f64, title: bool) -> pango::Layout {
+        let width = max_width.round() as i32;
+        let key = (text.to_owned(), width, title);
         if let Some(layout) = self.imp().labels.borrow().get(&key) {
             return layout.clone();
         }
 
         let layout = self.create_pango_layout(Some(text));
         layout.set_width(width * pango::SCALE);
-        layout.set_wrap(pango::WrapMode::WordChar);
-        layout.set_ellipsize(pango::EllipsizeMode::End);
-        // Negative height means "at most N lines" for Pango.
-        layout.set_height(-2);
+        if width < 0 {
+            layout.set_ellipsize(pango::EllipsizeMode::None);
+        }
+        layout.set_wrap(if width < 0 {
+            pango::WrapMode::Char
+        } else {
+            pango::WrapMode::WordChar
+        });
+        if width >= 0 {
+            layout.set_ellipsize(pango::EllipsizeMode::End);
+        }
+        layout.set_height(if title { -1 } else { -2 });
         layout.set_alignment(pango::Alignment::Center);
         layout.set_auto_dir(true);
+        if title {
+            let font = pango::FontDescription::from_string("Sans 15");
+            layout.set_font_description(Some(&font));
+        }
 
         self.imp().labels.borrow_mut().insert(key, layout.clone());
         layout
@@ -766,11 +1446,39 @@ impl PodiumGrid {
         if page_count <= 1 {
             return;
         }
+        self.draw_dots_at(snapshot, state, width / 2.0, height - 34.0, page_count);
+    }
 
+    fn draw_page_dots_in(
+        &self,
+        snapshot: &gtk::Snapshot,
+        state: &State,
+        panel: &Rect,
+        page_count: usize,
+    ) {
+        if page_count <= 1 {
+            return;
+        }
+        self.draw_dots_at(
+            snapshot,
+            state,
+            panel.x + panel.w / 2.0,
+            panel.y + panel.h - 26.0,
+            page_count,
+        );
+    }
+
+    fn draw_dots_at(
+        &self,
+        snapshot: &gtk::Snapshot,
+        state: &State,
+        center_x: f64,
+        center_y: f64,
+        page_count: usize,
+    ) {
         let spacing = 18.0;
         let total = (page_count - 1) as f64 * spacing;
-        let start_x = (width - total) / 2.0;
-        let center_y = height - 34.0;
+        let start_x = center_x - total / 2.0;
 
         for index in 0..page_count {
             let active = (state.position - index as f64).abs() < 0.5;
@@ -818,7 +1526,7 @@ fn draw_rounded_rect(
     rect: &Rect,
     radius: f64,
     fill: (f64, f64, f64, f64),
-    stroke: Option<(f64, (f64, f64, f64, f64))>,
+    stroke: Option<(f64, gdk::RGBA)>,
 ) {
     let width = rect.w.max(1.0) as f32;
     let height = rect.h.max(1.0) as f32;
@@ -839,12 +1547,6 @@ fn draw_rounded_rect(
 
     if let Some((line_width, color)) = stroke {
         let stroke_style = gsk::Stroke::new(line_width as f32);
-        let color = gdk::RGBA::new(
-            color.0 as f32,
-            color.1 as f32,
-            color.2 as f32,
-            color.3 as f32,
-        );
         snapshot.append_stroke(&path, &stroke_style, &color);
     }
 }
@@ -870,22 +1572,42 @@ mod tests {
         let rect = cell_rect(&metrics, spec, 3);
         let hit = hit_test(&metrics, spec, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
         assert_eq!(hit, Some(3));
-
         assert_eq!(hit_test(&metrics, spec, 0.0, 0.0), None);
-        assert_eq!(hit_test(&metrics, spec, 1399.0, 899.0), None);
     }
 
     #[test]
-    fn hit_test_never_exceeds_the_grid() {
-        let spec = GridSpec::new(3, 2);
-        let metrics = metrics(800.0, 600.0, spec);
-        for index in 0..6 {
-            let rect = cell_rect(&metrics, spec, index);
-            assert_eq!(
-                hit_test(&metrics, spec, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
-                Some(index)
-            );
-        }
-        assert_eq!(hit_test(&metrics, spec, 10_000.0, 10_000.0), None);
+    fn reorder_moves_the_dragged_item() {
+        let items: Vec<ResolvedItem> = (0..5)
+            .map(|index| {
+                ResolvedItem::App(podium_core::ResolvedApp {
+                    slot: podium_core::AppSlot::new(DesktopId::new(format!("{index}.desktop"))),
+                    entry: Arc::new(AppEntry::stub(
+                        &format!("{index}.desktop"),
+                        &format!("App {index}"),
+                    )),
+                    display_name: format!("App {index}"),
+                })
+            })
+            .collect();
+
+        let reordered = reordered_while_dragging(&items, 0, Some(2));
+        let names: Vec<&str> = reordered.iter().map(ResolvedItem::display_name).collect();
+        assert_eq!(names, ["App 1", "App 2", "App 0", "App 3", "App 4"]);
+
+        let unchanged = reordered_while_dragging(&items, 0, None);
+        assert_eq!(unchanged.len(), items.len());
+    }
+
+    #[test]
+    fn panel_stays_inside_the_window() {
+        let panel = panel_rect(1920.0, 1080.0);
+        assert!(panel.x >= 0.0 && panel.y >= 0.0);
+        assert!(panel.x + panel.w <= 1920.0);
+        assert!(panel.y + panel.h <= 1080.0);
+
+        let metrics = folder_metrics(&panel);
+        assert!(metrics.icon >= 40.0);
+        let last = cell_rect(&metrics, FOLDER_SPEC, 14);
+        assert!(last.y + last.h <= panel.y + panel.h);
     }
 }

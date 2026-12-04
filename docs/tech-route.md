@@ -357,9 +357,21 @@ JSON 原子写与 schema 拒绝、`podium scan | head` 不 panic。
   且 `rgba(0,0,0,0)` 会被主题的 baseline 盖住；只能用不透明色覆盖，并把搜索框换成无边框
   `GtkEntry`。搜索框的焦点描边与图标仍是主题行为，M4 换成自绘。
 
+**M3 已完成（2026-12-04）**：拖拽排序（`GestureDrag`，拖动时邻居按目标位置重排）、拖到应用上
+停留 450ms 合并成文件夹、拖到文件夹上加入、文件夹磁贴（最多 4 个迷你图标）、点击打开文件夹
+面板（5×3 分页、Esc/点击面板外关闭）、每次改动立即落盘；core 增加 `move_item` /
+`merge_into_folder` / `add_to_folder`。
+
+M3 的两个实现细节：
+
+- 拖动中"空位"的索引要按 `merge ? 原索引 : 目标索引` 计算——否则重排后会用错位把相邻图标
+  一起隐藏。
+- `GestureDrag` 会抢占手势，用 `GestureClick` 的 `pressed` 清标志、`drag_begin` 置标志来
+  区分"点击启动"和"拖动"。
+
 **未实现（按下一步顺序）**：
 
-1. 文件夹展开层、拖拽排序、拖拽建文件夹（含 `PodiumGrid` 的拖拽状态机）
+1. 文件夹重命名/删除、把应用从文件夹拖出、跨页拖拽
 2. 壁纸背景 + 模糊、文件夹背景快照（`gsk_renderer_render_texture`）
 3. GlobalShortcuts portal 自动注册（当前用合成器 keybind 调 `podium toggle`，见 docs/hotkey.md）
 4. 图标缓存落盘、pinyin 搜索、打包

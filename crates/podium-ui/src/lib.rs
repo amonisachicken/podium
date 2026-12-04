@@ -16,15 +16,16 @@ mod icons;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 
-use podium_core::{AppEntry, GridSpec, Layout, ScanSnapshot, resolve};
+use podium_core::{AppEntry, GridSpec, Layout, ScanSnapshot, XdgPaths, layout_path, resolve, save};
 
-use grid::PodiumGrid;
+use grid::{GridChange, PodiumGrid};
 use icons::IconCache;
 
 const APP_ID: &str = "dev.podium.Podium";
@@ -72,8 +73,10 @@ struct UiState {
     window: RefCell<Option<gtk::ApplicationWindow>>,
     search: RefCell<Option<gtk::Entry>>,
     grid: RefCell<Option<PodiumGrid>>,
-    layout: Layout,
+    layout: RefCell<Layout>,
     snapshot: ScanSnapshot,
+    spec: Cell<GridSpec>,
+    layout_path: PathBuf,
     was_active: Cell<bool>,
     shown_at: Cell<Option<Instant>>,
 }
@@ -86,8 +89,10 @@ pub fn run(layout: Layout, snapshot: ScanSnapshot, command: UiCommand) -> i32 {
         window: RefCell::new(None),
         search: RefCell::new(None),
         grid: RefCell::new(None),
-        layout,
+        layout: RefCell::new(layout),
         snapshot,
+        spec: Cell::new(GridSpec::LAUNCHPAD),
+        layout_path: layout_path(&XdgPaths::from_env()),
         was_active: Cell::new(false),
         shown_at: Cell::new(None),
     });
@@ -154,11 +159,18 @@ fn toggle(application: &gtk::Application, state: &Rc<UiState>) {
     let window = ensure_window(application, state);
     if window.is_visible() {
         debug("hiding overlay");
-        window.set_visible(false);
+        hide_window(&window, state);
     } else {
         debug("showing overlay");
         show_window(&window, state);
     }
+}
+
+fn hide_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
+    if let Some(grid) = state.grid.borrow().as_ref() {
+        grid.close_folder();
+    }
+    window.set_visible(false);
 }
 
 fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
@@ -269,8 +281,9 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
         .map(|entry| (entry.id.clone(), entry.clone()))
         .collect();
     let icons = Rc::new(IconCache::new(gtk::IconTheme::for_display(&display), scale));
-    let resolved = resolve(&state.layout, &state.snapshot, spec);
-    grid.set_data(resolved.items, entries, spec, icons);
+    state.spec.set(spec);
+    let resolved = resolve(&state.layout.borrow(), &state.snapshot, spec);
+    grid.set_data(resolved.items.clone(), entries, spec, icons);
 
     let launchers: Rc<HashMap<String, gio::AppInfo>> = Rc::new(
         gio::AppInfo::all()
@@ -286,7 +299,34 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
             if let Some(state) = weak_state.upgrade()
                 && let Some(window) = state.window.borrow().as_ref()
             {
-                window.set_visible(false);
+                hide_window(window, &state);
+            }
+        });
+    }
+
+    {
+        let weak_state = Rc::downgrade(state);
+        let grid_for_change = grid.clone();
+        grid.set_change_callback(move |change| {
+            let Some(state) = weak_state.upgrade() else {
+                return;
+            };
+            let mut layout = state.layout.borrow_mut();
+            match change {
+                GridChange::Move { from, to } => {
+                    layout.move_item(from, to);
+                }
+                GridChange::MakeFolder { target, dragged } => {
+                    layout.merge_into_folder(target, dragged);
+                }
+                GridChange::AddToFolder { folder, dragged } => {
+                    layout.add_to_folder(folder, dragged);
+                }
+            }
+            let resolved = resolve(&layout, &state.snapshot, state.spec.get());
+            grid_for_change.set_items(resolved.items);
+            if let Err(error) = save(&state.layout_path, &layout) {
+                eprintln!("podium: failed to save layout: {error}");
             }
         });
     }
@@ -381,13 +421,15 @@ fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     // Development aid: some test environments never grant focus, and keeping
     // the overlay open makes screenshots and manual inspection possible.
     if std::env::var_os("PODIUM_NO_AUTO_HIDE").is_some() {
-        window.connect_close_request(|window| {
-            window.set_visible(false);
+        let close_state = Rc::clone(state);
+        window.connect_close_request(move |window| {
+            hide_window(window, &close_state);
             glib::Propagation::Stop
         });
         return;
     }
 
+    let close_state = Rc::clone(state);
     let state = Rc::clone(state);
     window.connect_notify_local(Some("is-active"), move |window, _| {
         if window.is_active() {
@@ -410,13 +452,13 @@ fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
         glib::timeout_add_local_once(delay, move || {
             if !window.is_active() && window.is_visible() && state.was_active.get() {
                 debug("focus lost, hiding");
-                window.set_visible(false);
+                hide_window(&window, &state);
             }
         });
     });
 
-    window.connect_close_request(|window| {
-        window.set_visible(false);
+    window.connect_close_request(move |window| {
+        hide_window(window, &close_state);
         glib::Propagation::Stop
     });
 }

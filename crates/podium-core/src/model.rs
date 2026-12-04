@@ -140,6 +140,86 @@ impl Layout {
         removed || self.items.len() != before
     }
 
+    /// Move a top-level slot to another top-level position.
+    pub fn move_item(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.items.len() || to >= self.items.len() || from == to {
+            return false;
+        }
+        let slot = self.items.remove(from);
+        self.items.insert(to, slot);
+        true
+    }
+
+    /// Merge two top-level applications into a new folder placed where the
+    /// target icon was.
+    ///
+    /// `target` is the icon the user dropped onto; `dragged` is the icon that
+    /// was dragged. Returns the folder so the UI can animate its creation.
+    pub fn merge_into_folder(&mut self, target: usize, dragged: usize) -> Option<FolderSlot> {
+        if target == dragged || target >= self.items.len() || dragged >= self.items.len() {
+            return None;
+        }
+
+        let target_app = match self.items.get(target)? {
+            Slot::App(app) => app.clone(),
+            _ => return None,
+        };
+        let dragged_app = match self.items.get(dragged)? {
+            Slot::App(app) => app.clone(),
+            _ => return None,
+        };
+
+        let mut target_index = target;
+        if dragged < target_index {
+            target_index -= 1;
+        }
+        self.items.remove(dragged);
+        self.items.remove(target_index);
+
+        let folder = FolderSlot {
+            id: crate::layout::new_folder_id(),
+            name: "New Folder".to_owned(),
+            items: vec![target_app, dragged_app],
+        };
+        self.items
+            .insert(target_index, Slot::Folder(folder.clone()));
+        Some(folder)
+    }
+
+    /// Append a top-level application to an existing folder.
+    pub fn add_to_folder(&mut self, folder: usize, dragged: usize) -> bool {
+        if folder == dragged || folder >= self.items.len() || dragged >= self.items.len() {
+            return false;
+        }
+        if !matches!(self.items[folder], Slot::Folder(_)) {
+            return false;
+        }
+        let Slot::App(app) = &self.items[dragged] else {
+            return false;
+        };
+        let app = app.clone();
+
+        let mut folder_index = folder;
+        if dragged < folder_index {
+            folder_index -= 1;
+        }
+        self.items.remove(dragged);
+        if let Slot::Folder(folder_slot) = &mut self.items[folder_index] {
+            folder_slot.items.push(app);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Index of a folder by its stable id.
+    pub fn folder_position(&self, folder_id: &str) -> Option<usize> {
+        self.items.iter().position(|slot| match slot {
+            Slot::Folder(folder) => folder.id == folder_id,
+            _ => false,
+        })
+    }
+
     /// Next free numeric id for an empty slot.
     pub fn next_empty_id(&self) -> u32 {
         self.items
@@ -384,5 +464,80 @@ mod tests {
         assert_eq!(layout.next_empty_id(), 1);
         layout.items.push(Slot::Empty(EmptySlot { id: 1 }));
         assert_eq!(layout.next_empty_id(), 2);
+    }
+}
+
+#[cfg(test)]
+mod mutation_tests {
+    use super::*;
+
+    fn layout_with_apps(ids: &[&str]) -> Layout {
+        let mut layout = Layout::default();
+        for id in ids {
+            layout
+                .items
+                .push(Slot::App(AppSlot::new(DesktopId::new(*id))));
+        }
+        layout
+    }
+
+    #[test]
+    fn move_item_reorders_without_losing_slots() {
+        let mut layout = layout_with_apps(&["a", "b", "c", "d"]);
+        assert!(layout.move_item(0, 2));
+        let ids: Vec<&str> = layout
+            .items
+            .iter()
+            .map(|slot| match slot {
+                Slot::App(app) => app.id.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(ids, ["b", "c", "a", "d"]);
+        assert!(!layout.move_item(0, 9));
+    }
+
+    #[test]
+    fn merge_creates_a_folder_at_the_target_position() {
+        let mut layout = layout_with_apps(&["a", "b", "c", "d"]);
+        let folder = layout.merge_into_folder(2, 0).expect("folder");
+        assert_eq!(folder.items.len(), 2);
+        assert_eq!(folder.items[0].id.as_str(), "c");
+        assert_eq!(folder.items[1].id.as_str(), "a");
+
+        assert_eq!(layout.items.len(), 3);
+        assert!(matches!(&layout.items[1], Slot::Folder(f) if f.id == folder.id));
+        let ids: Vec<&str> = layout
+            .items
+            .iter()
+            .filter_map(|slot| match slot {
+                Slot::App(app) => Some(app.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, ["b", "d"]);
+    }
+
+    #[test]
+    fn merge_rejects_folders_and_duplicates() {
+        let mut layout = layout_with_apps(&["a", "b"]);
+        assert!(layout.merge_into_folder(0, 0).is_none());
+        let folder = layout.merge_into_folder(0, 1).expect("folder");
+        assert_eq!(layout.folder_position(&folder.id), Some(0));
+        assert!(layout.merge_into_folder(0, 1).is_none());
+    }
+
+    #[test]
+    fn add_to_folder_moves_the_app_inside() {
+        let mut layout = layout_with_apps(&["a", "b", "c"]);
+        let folder = layout.merge_into_folder(0, 1).expect("folder");
+        let folder_index = layout.folder_position(&folder.id).unwrap();
+
+        assert!(layout.add_to_folder(folder_index, 1));
+        let Slot::Folder(updated) = &layout.items[folder_index] else {
+            panic!("folder");
+        };
+        assert_eq!(updated.items.len(), 3);
+        assert_eq!(layout.items.len(), 1);
     }
 }

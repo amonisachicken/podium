@@ -4,7 +4,9 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 
 ![podium showing the first page of the grid](docs/screenshot.png)
 
-> **Status: milestone 2.** The core is implemented and tested, the overlay runs with single-instance toggle, and the icon grid is now a custom `Gsk`-rendered widget with spring page animation, keyboard navigation and live search. Folders, drag & drop and the blurred wallpaper are next.
+![an open folder](docs/screenshot-folder.png)
+
+> **Status: milestone 3.** The core is implemented and tested, the launcher runs as an on-demand overlay, and the grid supports drag-and-drop reordering and folders: drag an icon onto another to create a folder, drag onto an existing folder to add to it, and click a folder to open it. Renaming folders, dragging out of folders and the blurred wallpaper are next.
 
 ## What works today
 
@@ -17,7 +19,9 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 - **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and focus loss hide it; launching an app closes it.
 - **Single instance**: `podium toggle` toggles the running instance through `GtkApplication` activation, `podium service` preloads the window without showing it, `podium quit` stops it. No pid files.
 - **Custom paged grid**: a `GtkWidget` that paints icons and labels with Gsk render nodes (cached per size), a 7x5 grid from the monitor size, spring page snapping, page dots, hover and keyboard selection, and a search filter that flattens folders into ranked results.
-- **Keyboard driven**: arrows move the selection (and flip pages at the edges), PageUp/PageDown flip pages, Enter launches, Escape hides. Typing goes straight to the search field.
+- **Keyboard driven**: arrows move the selection (and flip pages at the edges), PageUp/PageDown flip pages, Enter launches, Escape hides (or closes a folder first). Typing goes straight to the search field.
+- **Drag and drop**: pick up an icon and the other tiles make room; drop to reorder, hold over an application for 450 ms to merge both into a folder, or drop onto a folder to add to it. Every change is written to the layout immediately.
+- **Folders**: a folder tile previews up to four applications; clicking it opens a panel with its own 5x3 grid, page dots and keyboard navigation. Escape or a click outside closes it.
 
 ## Build
 
@@ -104,7 +108,7 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 
 1. ~~Layer-shell overlay + `podium toggle` + single instance~~ (done; `GlobalShortcuts` portal registration still pending, compositor keybinds work today).
 2. ~~Custom paged grid widget (Gsk render nodes, spring page snapping, search)~~ (done).
-3. Folders, drag & drop, rubber-band paging.
+3. ~~Folders and drag & drop~~ (done; renaming, dragging out of folders and cross-page drag are still missing).
 4. Wallpaper blur + folder backdrop blur.
 5. Pinyin search, icon theming polish, packaging (Flatpak, AUR, deb).
 
