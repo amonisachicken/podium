@@ -884,7 +884,7 @@ impl PodiumGrid {
         let panel = panel_rect(width, height);
         popover.set_pointing_to(Some(&gdk::Rectangle::new(
             (panel.x + panel.w / 2.0 - 160.0) as i32,
-            (panel.y + 18.0) as i32,
+            (panel.y + 35.0) as i32,
             320,
             30,
         )));
