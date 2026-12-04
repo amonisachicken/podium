@@ -284,26 +284,31 @@ fn step_folder_animation(state: &mut State) -> bool {
     let opening = animation.opening;
     state.folder_anim = None;
     if !opening {
-        state.mode = GridMode::Main;
-        state.spec = state.main_spec;
-        state.items = state.main_items.clone();
-        state.filter.clear();
-        state.page = state.main_page.min(
-            Paging::new(state.spec)
-                .page_count(state.items.len())
-                .saturating_sub(1),
-        );
-        state.position = state.page as f64;
-        state.velocity = 0.0;
-        state.selected = None;
-        state.hovered = None;
-        state.drag = None;
-        state.folder_index = None;
-        state.folder_id = None;
-        state.icon_motions.clear();
-        rebuild_visible(state);
+        finish_folder_close(state);
     }
     true
+}
+
+/// Restore the main grid after a folder closes, without any animation.
+fn finish_folder_close(state: &mut State) {
+    state.mode = GridMode::Main;
+    state.spec = state.main_spec;
+    state.items = state.main_items.clone();
+    state.filter.clear();
+    state.page = state.main_page.min(
+        Paging::new(state.spec)
+            .page_count(state.items.len())
+            .saturating_sub(1),
+    );
+    state.position = state.page as f64;
+    state.velocity = 0.0;
+    state.selected = None;
+    state.hovered = None;
+    state.drag = None;
+    state.folder_index = None;
+    state.folder_id = None;
+    state.icon_motions.clear();
+    rebuild_visible(state);
 }
 
 fn panel_rect(width: f64, height: f64) -> Rect {
@@ -1072,6 +1077,39 @@ impl PodiumGrid {
         });
         drop(state);
         self.ensure_tick();
+        self.queue_draw();
+    }
+
+    /// Close the folder immediately, without the zoom-out animation.
+    pub fn close_folder_immediate(&self) {
+        let mut state = self.imp().state.borrow_mut();
+        if state.mode.is_main() {
+            return;
+        }
+        state.folder_anim = None;
+        finish_folder_close(&mut state);
+        drop(state);
+        self.queue_draw();
+    }
+
+    /// Jump to the page containing an application id, if it is visible.
+    pub fn jump_to_app(&self, id: &DesktopId) {
+        let mut state = self.imp().state.borrow_mut();
+        let Some(index) = state
+            .visible
+            .iter()
+            .position(|item| item.app().is_some_and(|app| &app.entry.id == id))
+        else {
+            return;
+        };
+        let per_page = state.per_page().max(1);
+        let page = (index / per_page).min(state.page_count().saturating_sub(1));
+        state.page = page;
+        state.position = page as f64;
+        state.velocity = 0.0;
+        state.edge_bounce = None;
+        state.icon_motions.clear();
+        drop(state);
         self.queue_draw();
     }
 

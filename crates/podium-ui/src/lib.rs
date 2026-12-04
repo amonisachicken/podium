@@ -20,7 +20,7 @@ mod settings;
 mod wallpaper;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -28,7 +28,10 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 
-use podium_core::{AppEntry, GridSpec, Layout, ScanSnapshot, XdgPaths, layout_path, resolve, save};
+use podium_core::{
+    AppEntry, DesktopId, GridSpec, Layout, ScanOptions, ScanSnapshot, Scanner, XdgPaths,
+    layout_path, resolve, save,
+};
 
 use grid::{GridChange, PodiumGrid};
 use icons::IconCache;
@@ -168,7 +171,7 @@ struct UiState {
     settings: settings::Settings,
     messages: i18n::Messages,
     started: std::time::Instant,
-    snapshot: ScanSnapshot,
+    snapshot: RefCell<ScanSnapshot>,
     spec: Cell<GridSpec>,
     layout_path: PathBuf,
     overlay_mode: Cell<OverlayMode>,
@@ -201,7 +204,7 @@ pub fn run(
         settings,
         messages,
         started,
-        snapshot,
+        snapshot: RefCell::new(snapshot),
         spec: Cell::new(GridSpec::LAUNCHPAD),
         layout_path: layout_path(&xdg),
         overlay_mode: Cell::new(OverlayMode::Fullscreen),
@@ -284,13 +287,19 @@ fn toggle(application: &gtk::Application, state: &Rc<UiState>) {
 }
 
 fn hide_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
+    if let Some(search) = state.search.borrow().as_ref() {
+        search.set_text("");
+    }
     if let Some(grid) = state.grid.borrow().as_ref() {
-        grid.close_folder();
+        // The close zoom cannot finish while the window is hidden; collapse the
+        // folder state now so the next show starts on the main grid.
+        grid.close_folder_immediate();
     }
     window.set_visible(false);
 }
 
 fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
+    refresh_apps(state);
     state.was_active.set(false);
     state.active_since.set(None);
     state.shown_at.set(Some(Instant::now()));
@@ -344,6 +353,66 @@ fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
             }
         });
     }
+}
+
+/// Rescan installed applications before showing the overlay.
+///
+/// The process is long-lived and does not otherwise notice packages installed
+/// while it was hidden, so a `podium service` daemon would keep showing the
+/// startup snapshot until restarted. The scan is cheap (~7 ms for 135 apps).
+fn refresh_apps(state: &Rc<UiState>) {
+    let Some(grid) = state.grid.borrow().clone() else {
+        return;
+    };
+
+    let old_ids: HashSet<DesktopId> = state
+        .snapshot
+        .borrow()
+        .entries
+        .iter()
+        .map(|entry| entry.id.clone())
+        .collect();
+
+    let snapshot = Scanner::new(ScanOptions::from_env()).scan();
+    if snapshot.is_empty() {
+        return;
+    }
+
+    let new_ids: Vec<DesktopId> = snapshot
+        .entries
+        .iter()
+        .filter(|entry| !old_ids.contains(&entry.id))
+        .map(|entry| entry.id.clone())
+        .collect();
+
+    let added = {
+        let mut layout = state.layout.borrow_mut();
+        let report = layout.reconcile(&snapshot);
+        if !report.added.is_empty()
+            && let Err(error) = save(&state.layout_path, &layout)
+        {
+            eprintln!("podium: failed to save layout: {error}");
+        }
+        report.added
+    };
+
+    *state.snapshot.borrow_mut() = snapshot;
+    let resolved = resolve(
+        &state.layout.borrow(),
+        &state.snapshot.borrow(),
+        state.spec.get(),
+    );
+    grid.set_items(resolved.items.clone());
+
+    if let Some(id) = new_ids.first().or_else(|| added.first()) {
+        grid.jump_to_app(id);
+    }
+
+    debug(&format!(
+        "refresh: {} apps ({} new)",
+        resolved.items.len(),
+        new_ids.len()
+    ));
 }
 
 /// Render the window into a PNG using the widget paintable and the Gsk
@@ -484,13 +553,14 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
 
     let entries: HashMap<_, _> = state
         .snapshot
+        .borrow()
         .entries
         .iter()
         .map(|entry| (entry.id.clone(), entry.clone()))
         .collect();
     let icons = Rc::new(IconCache::new(gtk::IconTheme::for_display(&display), scale));
     state.spec.set(spec);
-    let resolved = resolve(&state.layout.borrow(), &state.snapshot, spec);
+    let resolved = resolve(&state.layout.borrow(), &state.snapshot.borrow(), spec);
     grid.set_data(resolved.items.clone(), entries, spec, icons);
 
     // Development aid: open a folder at startup for visual checks.
@@ -579,7 +649,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
                     drag_out = ejected.map(|id| (id, at, start));
                 }
             }
-            let resolved = resolve(&layout, &state.snapshot, state.spec.get());
+            let resolved = resolve(&layout, &state.snapshot.borrow(), state.spec.get());
             grid_for_change.set_items(resolved.items.clone());
             if let Some((id, at, start)) = drag_out
                 && let Some(index) = resolved.items.iter().position(
@@ -651,7 +721,7 @@ fn apply_rename(state: &Rc<UiState>, grid: &PodiumGrid, folder_index: usize, nam
     if !layout.rename_folder(folder_index, name) {
         return;
     }
-    let resolved = resolve(&layout, &state.snapshot, state.spec.get());
+    let resolved = resolve(&layout, &state.snapshot.borrow(), state.spec.get());
     grid.set_items(resolved.items);
     if let Err(error) = save(&state.layout_path, &layout) {
         eprintln!("podium: failed to save layout: {error}");
