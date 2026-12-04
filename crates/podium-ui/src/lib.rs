@@ -13,6 +13,7 @@
 
 mod grid;
 mod icons;
+mod wallpaper;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -44,7 +45,7 @@ window.background,
 window.csd,
 .podium-root {
     background-image: none;
-    background-color: #14141a;
+    background-color: transparent;
 }
 .search-shell {
     background-color: #23232b;
@@ -78,6 +79,8 @@ struct UiState {
     window: RefCell<Option<gtk::ApplicationWindow>>,
     search: RefCell<Option<gtk::Entry>>,
     grid: RefCell<Option<PodiumGrid>>,
+    backdrop: RefCell<Option<wallpaper::Backdrop>>,
+    wallpaper_started: Cell<bool>,
     layout: RefCell<Layout>,
     snapshot: ScanSnapshot,
     spec: Cell<GridSpec>,
@@ -97,6 +100,8 @@ pub fn run(layout: Layout, snapshot: ScanSnapshot, command: UiCommand) -> i32 {
         window: RefCell::new(None),
         search: RefCell::new(None),
         grid: RefCell::new(None),
+        backdrop: RefCell::new(None),
+        wallpaper_started: Cell::new(false),
         layout: RefCell::new(layout),
         snapshot,
         spec: Cell::new(GridSpec::LAUNCHPAD),
@@ -193,11 +198,27 @@ fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
         search.grab_focus();
     }
 
+    if !state.wallpaper_started.replace(true) {
+        let window = window.clone();
+        let weak_state = Rc::downgrade(state);
+        glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            if let Some(state) = weak_state.upgrade() {
+                install_wallpaper(&window, &state);
+            }
+        });
+    }
+
+    if std::env::var_os("PODIUM_DEBUG").is_some()
+        && let Some(renderer) = window.native().and_then(|native| native.renderer())
+    {
+        eprintln!("podium: gsk renderer {}", renderer.type_().name());
+    }
+
     // Debug aid for screenshots on compositors where external tools are not
     // available: render the window to a PNG and exit.
     if let Some(path) = std::env::var_os("PODIUM_SCREENSHOT") {
         let window = window.clone();
-        glib::timeout_add_local_once(Duration::from_millis(600), move || {
+        glib::timeout_add_local_once(Duration::from_millis(1200), move || {
             capture_window(&window, std::path::Path::new(&path));
             if let Some(application) = window.application() {
                 application.quit();
@@ -393,7 +414,13 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     content.add_css_class("podium-root");
     content.append(&search_shell);
     content.append(&grid);
-    window.set_child(Some(&content));
+
+    let backdrop = wallpaper::Backdrop::new();
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&backdrop));
+    overlay.add_overlay(&content);
+    window.set_child(Some(&overlay));
+    *state.backdrop.borrow_mut() = Some(backdrop);
 
     connect_search(&search, &grid);
     connect_keyboard(&window, &search, &grid);
@@ -515,6 +542,64 @@ fn prompt_rename(state: &Rc<UiState>, folder_index: usize, current_name: &str) {
     dialog.present();
     entry.grab_focus();
     entry.select_region(0, -1);
+}
+
+fn install_wallpaper(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
+    let Some(path) = wallpaper::detect() else {
+        debug("no wallpaper found, keeping the dark backdrop");
+        return;
+    };
+    let width = f64::from(window.width());
+    let height = f64::from(window.height());
+    if width <= 1.0 || height <= 1.0 {
+        return;
+    }
+
+    let source = match gdk::Texture::from_filename(&path) {
+        Ok(texture) => texture,
+        Err(error) => {
+            eprintln!(
+                "podium: failed to load wallpaper {}: {error}",
+                path.display()
+            );
+            return;
+        }
+    };
+
+    let mut blurred = false;
+    let texture = if let Some(renderer) = window.native().and_then(|native| native.renderer()) {
+        match wallpaper::blurred_texture(&renderer, &source, width, height, 64.0) {
+            Some(texture) => {
+                blurred = true;
+                texture
+            }
+            None => source,
+        }
+    } else {
+        source
+    };
+
+    if let Some(backdrop) = state.backdrop.borrow().as_ref() {
+        backdrop.set_texture(Some(texture));
+        // Fade the backdrop in so the wallpaper does not pop after startup.
+        backdrop.set_opacity(0.0);
+        let started = std::time::Instant::now();
+        backdrop.add_tick_callback(move |widget, _| {
+            let progress = (started.elapsed().as_secs_f64() / 0.35).clamp(0.0, 1.0);
+            widget.set_opacity(progress);
+            if progress >= 1.0 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+    debug(&format!(
+        "wallpaper: {} ({}x{}, blurred: {blurred})",
+        path.display(),
+        width,
+        height
+    ));
 }
 
 fn connect_search(search: &gtk::Entry, grid: &PodiumGrid) {

@@ -410,13 +410,25 @@ M3 的两个实现细节：
 处点击通过 `on_dismiss` 回调关闭启动台；文件夹模式点面板外仍然是关闭文件夹，点面板内的空隙
 不做任何事。
 
+**壁纸与探针（2026-12-04）**：壁纸定位顺序为 `PODIUM_WALLPAPER` → GNOME/Pantheon gsettings
+（`picture-uri-dark` / `picture-uri`）→ KDE `plasma-org.kde.plasma.desktop-appletsrc` 的
+`Image=file://` → sway/i3 的 `output … bg`。加载后用 `GtkSnapshot::push_blur`（即 `GskBlurNode`）
+在 GPU 上离屏渲染成纹理（本机实测走 `GskVulkanRenderer`，NGL 也有 blur shader），按 cover 裁剪
+绘制并叠 55% 暗色遮罩，显示后 0.35s 淡入（截图辅助会等 1.2s 再截，避免拍到淡入中途）；没有壁纸时回退为纯暗色。纹理在启动时生成一次，
+尺寸变化暂不重建。`PODIUM_FPS=1` 在右上角画 FPS/帧时间浮层，`PODIUM_DEBUG=1` 额外打印渲染器
+类型和壁纸路径。
+
+**邻居位移动画（2026-12-04）**：拖拽让位不再瞬移——每个图标按 key（app id / folder id）维护
+动画状态，目标格变化后以 LaunchNext 的 0.45s `cubic-bezier(0.25, 1.0, 0.35, 1.0)` 滑到新位置；
+拖拽期间 tick 持续运行，松手后动画自然收敛。
+
 **文件夹面板跨页拖拽（2026-12-04）**：文件夹面板内拖拽时，指针停在面板网格区域的左右内缘
 （图标区域之外的 36pt 内边距）0.8s 翻一页，目标自动落在新页首/末格；拖出面板仍然是移回主网格。
 主网格和文件夹面板共用同一套边缘翻页计时。
 
 **未实现（按下一步顺序）**：
 
-1. 壁纸背景 + 模糊
+1. 文件夹面板的玻璃背景（render_texture + blur node）
 2. 壁纸背景 + 模糊、文件夹背景快照（`gsk_renderer_render_texture`）
 3. GlobalShortcuts portal 自动注册（当前用合成器 keybind 调 `podium toggle`，见 docs/hotkey.md）
 4. 图标缓存落盘、pinyin 搜索、打包

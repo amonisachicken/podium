@@ -6,7 +6,7 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 
 ![an open folder](docs/screenshot-folder.png)
 
-> **Status: milestone 3.** The core is implemented and tested, the launcher runs as an on-demand overlay, and the grid supports drag-and-drop reordering and folders: drag an icon onto another to create a folder, drag onto an existing folder to add to it, and click a folder to open it. Renaming folders, dragging out of folders and the blurred wallpaper are next.
+> **Status: milestone 3.** The core is implemented and tested, the launcher runs as an on-demand overlay, and the grid supports drag-and-drop reordering and folders: drag an icon onto another to create a folder, drag onto an existing folder to add to it, and click a folder to open it. The blurred wallpaper is drawn behind the grid; the folder glass backdrop is next.
 
 ## What works today
 
@@ -16,11 +16,12 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 - **Persistence** to `$XDG_CONFIG_HOME/podium/layout.json` with atomic writes and schema versioning.
 - **Search scoring** (exact / prefix / word prefix / acronym / subsequence / substring, multi-word queries).
 - **Wayland session detection** (niri, Hyprland, Sway, KDE, GNOME) and the overlay strategy decision (layer-shell vs fullscreen fallback).
+- **Wallpaper backdrop**: finds the session wallpaper (`PODIUM_WALLPAPER`, then GNOME/Pantheon gsettings, KDE's appletsrc, sway/i3 `bg`), blurs it once into a texture with a `GskBlurNode` (GPU: Vulkan or NGL) and draws it cover-cropped under a dark scrim, fading in on show. With no wallpaper the launcher keeps its dark backdrop.
 - **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and launching an app hide it; on layer-shell it also hides when it loses focus, while the fullscreen fallback stays open (the focus hand-off is unreliable there).
 - **Single instance**: `podium toggle` toggles the running instance through `GtkApplication` activation, `podium service` preloads the window without showing it, `podium quit` stops it. No pid files.
-- **Custom paged grid**: a `GtkWidget` that paints icons and labels with Gsk render nodes (cached per size), a 7x5 grid from the monitor size, spring page snapping, page dots, hover and keyboard selection, and a search filter that flattens folders into ranked results. Touchpad scrolling follows the fingers so the transition between pages is visible, then snaps at 15% of a page (or on a flick); a mouse wheel is one notch per page. Page changes ease out with LaunchNext's exponential decay (14% per 60 Hz frame, ~0.9 s from half a page), and the page dots below the grid are clickable for jumping straight to a page. While dragging, holding the pointer at the window edge for 0.8 s flips a page so an icon can be moved across pages.
+- **Custom paged grid**: a `GtkWidget` that paints icons and labels with Gsk render nodes (cached per size), a 7x5 grid from the monitor size, exponential page snapping, page dots, hover and keyboard selection, and a search filter that flattens folders into ranked results. Touchpad scrolling follows the fingers so the transition between pages is visible, then snaps at 15% of a page (or on a flick); a mouse wheel is one notch per page. Page changes ease out with LaunchNext's exponential decay (14% per 60 Hz frame, ~0.9 s from half a page), and the page dots below the grid are clickable for jumping straight to a page. While dragging, holding the pointer at the window edge for 0.8 s flips a page so an icon can be moved across pages.
 - **Keyboard driven**: arrows move the selection (and flip pages at the edges), PageUp/PageDown flip pages, Enter launches, Escape hides (or closes a folder first). Typing goes straight to the search field. Clicking empty space closes the launcher; releasing a drag never launches the dragged icon.
-- **Drag and drop**: pick up an icon and the other tiles make room; drop on another icon to merge both into a folder (the target stays put, so it cannot dodge the pointer), drop onto a folder to add to it, or drop between icons to reorder (the insertion preview appears after 150 ms of rest). Every change is written to the layout immediately.
+- **Drag and drop**: pick up an icon and the other tiles make room; drop on another icon to merge both into a folder (the target stays put, so it cannot dodge the pointer), drop onto a folder to add to it, or drop between icons to reorder (the insertion preview appears after 150 ms of rest). Displaced neighbours slide to their new cell with LaunchNext's 0.45 s cubic-bezier motion. Every change is written to the layout immediately.
 - **Folders**: a folder tile previews up to four applications; clicking it opens a panel with its own 5x3 grid, page dots and keyboard navigation. Right-click a folder to open it, rename it or delete it (its applications return to the grid). Drag applications inside a folder to reorder them, or drag one outside the panel to put it back on the grid; a folder that loses its last application disappears. Escape or a click outside closes the panel.
 
 ## Build
@@ -83,7 +84,9 @@ cargo run -p podium -- layout
 
 | Variable | Effect |
 |---|---|
-| `PODIUM_DEBUG=1` | print overlay mode, grid size, page changes to stderr |
+| `PODIUM_DEBUG=1` | print overlay mode, GSK renderer, wallpaper path, grid size and page changes to stderr |
+| `PODIUM_FPS=1` | draw a live FPS / frame-time overlay in the top-right corner |
+| `PODIUM_WALLPAPER=/path.jpg` | use this image instead of the detected wallpaper |
 | `PODIUM_NO_AUTO_HIDE=1` | keep the overlay open when it loses focus (test environments) |
 | `PODIUM_SCREENSHOT=/tmp/podium.png` | render the window to a PNG after showing and exit |
 | `PODIUM_OPEN_FOLDER=<index>` | open the folder at that top-level index on startup (visual checks) |
@@ -118,7 +121,7 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 1. ~~Layer-shell overlay + `podium toggle` + single instance~~ (done; `GlobalShortcuts` portal registration still pending, compositor keybinds work today).
 2. ~~Custom paged grid widget (Gsk render nodes, spring page snapping, search)~~ (done).
 3. ~~Folders and drag & drop~~ (done, including rename/delete, in-folder reordering, dragging out and cross-page drag in the main grid).
-4. Wallpaper blur + folder backdrop blur.
+4. ~~Wallpaper blur~~ (done: GPU `GskBlurNode`, cached texture, scrim, fade-in); folder backdrop glass still pending.
 5. Pinyin search, icon theming polish, packaging (Flatpak, AUR, deb).
 
 See [docs/tech-route.md](docs/tech-route.md) for the reasoning behind these choices.

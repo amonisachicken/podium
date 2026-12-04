@@ -7,7 +7,7 @@
 //! while the saved layout stays in `podium-core`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,6 +44,10 @@ const DRAG_EDGE_FLIP_INTERVAL: Duration = Duration::from_millis(800);
 /// half a pixel of the target.
 const PAGE_SCROLL_CONVERGENCE: f64 = 0.14;
 const PAGE_SCROLL_SNAP_PX: f64 = 0.5;
+
+/// Neighbour icons slide to their new cell with LaunchNext's hover motion:
+/// 0.45 s with cubic-bezier(0.25, 1.0, 0.35, 1.0).
+const ICON_MOTION_DURATION: Duration = Duration::from_millis(450);
 
 /// Dragging onto the icon itself always means "make a folder"; a small margin
 /// around the icon image makes the target easier to hit.
@@ -353,6 +357,12 @@ struct Drag {
     flip_since: Option<Instant>,
 }
 
+struct IconMotion {
+    from: (f64, f64),
+    to: (f64, f64),
+    started: Instant,
+}
+
 struct State {
     items: Vec<ResolvedItem>,
     visible: Vec<ResolvedItem>,
@@ -371,6 +381,11 @@ struct State {
     follow_start_page: usize,
     scroll_velocity: f64,
     drag_generation: u64,
+    icon_motions: HashMap<String, IconMotion>,
+    show_fps: bool,
+    fps: f64,
+    frame_ms: f64,
+    fps_last_us: i64,
     selected: Option<usize>,
     hovered: Option<usize>,
     mode: GridMode,
@@ -409,6 +424,11 @@ impl Default for State {
             follow_start_page: 0,
             scroll_velocity: 0.0,
             drag_generation: 0,
+            icon_motions: HashMap::new(),
+            show_fps: false,
+            fps: 0.0,
+            frame_ms: 0.0,
+            fps_last_us: 0,
             selected: None,
             hovered: None,
             mode: GridMode::Main,
@@ -559,6 +579,32 @@ mod imp {
             motion.connect_leave(move |_| grid.clear_hover());
             widget.add_controller(motion);
 
+            if std::env::var_os("PODIUM_FPS").is_some() {
+                widget.imp().state.borrow_mut().show_fps = true;
+                widget.add_tick_callback(move |widget, clock| {
+                    let now = clock.frame_time();
+                    let imp = widget.imp();
+                    let mut state = imp.state.borrow_mut();
+                    let last = state.fps_last_us;
+                    state.fps_last_us = now;
+                    if last > 0 {
+                        let dt = (now - last) as f64 / 1_000_000.0;
+                        if dt > 0.0 && dt < 1.0 {
+                            let fps = 1.0 / dt;
+                            state.fps = if state.fps == 0.0 {
+                                fps
+                            } else {
+                                state.fps * 0.9 + fps * 0.1
+                            };
+                            state.frame_ms = state.frame_ms * 0.9 + dt * 1000.0 * 0.1;
+                        }
+                    }
+                    drop(state);
+                    widget.queue_draw();
+                    glib::ControlFlow::Continue
+                });
+            }
+
             let scroll =
                 gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
             let grid = widget.clone();
@@ -626,6 +672,7 @@ impl PodiumGrid {
         state.drag = None;
         state.scroll_accumulator = 0.0;
         state.scroll_latch = false;
+        state.icon_motions.clear();
         rebuild_visible(&mut state);
         drop(state);
         self.queue_draw();
@@ -712,6 +759,7 @@ impl PodiumGrid {
             state.drag = None;
             state.scroll_accumulator = 0.0;
             state.scroll_latch = false;
+            state.icon_motions.clear();
         }
         self.queue_draw();
     }
@@ -721,6 +769,7 @@ impl PodiumGrid {
     }
 
     pub fn close_folder(&self) {
+        self.imp().state.borrow_mut().icon_motions.clear();
         let mut state = self.imp().state.borrow_mut();
         if state.mode.is_main() {
             return;
@@ -747,6 +796,7 @@ impl PodiumGrid {
     }
 
     pub fn open_folder(&self, folder: &ResolvedFolder, index: usize) {
+        self.imp().state.borrow_mut().icon_motions.clear();
         let mut state = self.imp().state.borrow_mut();
         if !state.mode.is_main() {
             return;
@@ -875,6 +925,7 @@ impl PodiumGrid {
             return;
         }
         state.page = page;
+        state.icon_motions.clear();
         drop(state);
         self.ensure_tick();
     }
@@ -901,7 +952,15 @@ impl PodiumGrid {
             } else {
                 ((now - last) as f64 / 1_000_000.0).clamp(0.001, 0.05)
             };
-            let done = step_page_animation(&mut state, dt, f64::from(grid.width()));
+            let page_done = step_page_animation(&mut state, dt, f64::from(grid.width()));
+            let icons_active = step_icon_motions(
+                &mut state,
+                f64::from(grid.width()),
+                f64::from(grid.height()),
+                Instant::now(),
+            );
+            let dragging = state.drag.is_some();
+            let done = page_done && !icons_active && !dragging;
             drop(state);
 
             grid.queue_draw();
@@ -1346,6 +1405,7 @@ impl PodiumGrid {
             flip_since: None,
         });
         drop(state);
+        self.ensure_tick();
         self.queue_draw();
     }
 
@@ -1601,6 +1661,7 @@ impl PodiumGrid {
                 drag.target = Some(pending);
             }
             drop(state);
+            grid.ensure_tick();
             grid.queue_draw();
         });
     }
@@ -1729,6 +1790,9 @@ impl PodiumGrid {
         } else {
             self.draw_folder(snapshot, &state, icons, width, height);
         }
+        if state.show_fps {
+            self.draw_fps(snapshot, &state, width);
+        }
         snapshot.pop();
     }
 
@@ -1850,9 +1914,15 @@ impl PodiumGrid {
             return;
         }
 
+        let now = Instant::now();
         for (offset, item) in items[start..end].iter().enumerate() {
             let index = start + offset;
-            let rect = cell_rect(metrics, state.spec, offset);
+            let mut rect = cell_rect(metrics, state.spec, offset);
+            if let Some(motion) = state.icon_motions.get(&item_key(item)) {
+                let (x, y) = motion_position(motion, now);
+                rect.x = x;
+                rect.y = y;
+            }
             let hovered = state.mode.is_main() && state.hovered == Some(index);
             let selected = state.selected == Some(index);
             // The dragged item is drawn under the cursor, so the cell it
@@ -2219,6 +2289,150 @@ fn separator() -> gtk::Separator {
     gtk::Separator::new(gtk::Orientation::Horizontal)
 }
 
+impl PodiumGrid {
+    fn draw_fps(&self, snapshot: &gtk::Snapshot, state: &State, width: f64) {
+        let text = format!("{:.0} FPS   {:.1} ms", state.fps, state.frame_ms);
+        let layout = self.create_pango_layout(Some(&text));
+        let font = pango::FontDescription::from_string("Monospace 10");
+        layout.set_font_description(Some(&font));
+        let (text_width, text_height) = layout.pixel_size();
+        let padding = 8.0;
+        let rect = Rect {
+            x: width - f64::from(text_width) - 2.0 * padding - 24.0,
+            y: 20.0,
+            w: f64::from(text_width) + 2.0 * padding,
+            h: f64::from(text_height) + 2.0 * padding,
+        };
+        draw_rounded_rect(snapshot, &rect, 8.0, (0.0, 0.0, 0.0, 0.55), None);
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(
+            (rect.x + padding) as f32,
+            (rect.y + padding) as f32,
+        ));
+        snapshot.append_layout(&layout, &gdk::RGBA::new(1.0, 1.0, 1.0, 0.9));
+        snapshot.restore();
+    }
+}
+
+fn item_key(item: &ResolvedItem) -> String {
+    match item {
+        ResolvedItem::App(app) => format!("a:{}", app.entry.id),
+        ResolvedItem::Folder(folder) => format!("f:{}", folder.slot.id),
+        ResolvedItem::Missing(missing) => format!("m:{}", missing.slot.id),
+        ResolvedItem::Empty(empty) => format!("e:{}", empty.id),
+    }
+}
+
+fn motion_position(motion: &IconMotion, now: Instant) -> (f64, f64) {
+    let progress = (now.duration_since(motion.started).as_secs_f64()
+        / ICON_MOTION_DURATION.as_secs_f64())
+    .clamp(0.0, 1.0);
+    if progress >= 1.0 {
+        return motion.to;
+    }
+    let eased = cubic_bezier_ease(progress);
+    (
+        motion.from.0 + (motion.to.0 - motion.from.0) * eased,
+        motion.from.1 + (motion.to.1 - motion.from.1) * eased,
+    )
+}
+
+/// cubic-bezier(0.25, 1.0, 0.35, 1.0), the curve LaunchNext uses for its
+/// 0.45 s neighbour slide during a hover reorder.
+fn cubic_bezier_ease(x: f64) -> f64 {
+    const X1: f64 = 0.25;
+    const Y1: f64 = 1.0;
+    const X2: f64 = 0.35;
+    const Y2: f64 = 1.0;
+
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+
+    let mut low = 0.0;
+    let mut high = 1.0;
+    for _ in 0..18 {
+        let mid = (low + high) / 2.0;
+        if bezier_component(mid, X1, X2) < x {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    bezier_component((low + high) / 2.0, Y1, Y2)
+}
+
+fn bezier_component(t: f64, p1: f64, p2: f64) -> f64 {
+    let u = 1.0 - t;
+    3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t
+}
+
+fn step_icon_motions(state: &mut State, width: f64, height: f64, now: Instant) -> bool {
+    if width <= 1.0 || height <= 1.0 || state.icons.is_none() {
+        return false;
+    }
+    let metrics = if state.mode.is_main() {
+        metrics(width, height, state.spec)
+    } else {
+        folder_metrics(&panel_rect(width, height))
+    };
+    let display = match &state.drag {
+        Some(drag) if drag.merge.is_none() => {
+            reordered_while_dragging(&state.visible, drag.index, drag.target)
+        }
+        _ => state.visible.clone(),
+    };
+    let per_page = state.spec.per_page();
+    let start = state.page * per_page;
+    let end = (start + per_page).min(display.len());
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for (offset, item) in display[start..end].iter().enumerate() {
+        let key = item_key(item);
+        seen.insert(key.clone());
+        let rect = cell_rect(&metrics, state.spec, offset);
+        let target = (rect.x, rect.y);
+        match state.icon_motions.get_mut(&key) {
+            Some(motion) => {
+                let moved =
+                    (motion.to.0 - target.0).abs() > 0.1 || (motion.to.1 - target.1).abs() > 0.1;
+                if moved {
+                    let current = motion_position(motion, now);
+                    motion.from = current;
+                    motion.to = target;
+                    motion.started = now;
+                } else if now.duration_since(motion.started) >= ICON_MOTION_DURATION {
+                    motion.from = motion.to;
+                }
+            }
+            None => {
+                state.icon_motions.insert(
+                    key,
+                    IconMotion {
+                        from: target,
+                        to: target,
+                        started: now,
+                    },
+                );
+            }
+        }
+    }
+
+    state.icon_motions.retain(|key, motion| {
+        if !seen.contains(key) {
+            return false;
+        }
+        motion.from != motion.to || now.duration_since(motion.started) < ICON_MOTION_DURATION
+    });
+
+    state.icon_motions.values().any(|motion| {
+        motion.from != motion.to && now.duration_since(motion.started) < ICON_MOTION_DURATION
+    })
+}
+
 fn step_page_animation(state: &mut State, dt: f64, page_width: f64) -> bool {
     if state.following {
         state.velocity = 0.0;
@@ -2458,6 +2672,21 @@ mod tests {
             insertion_index(&metrics, spec, 2, 0, 0, right(2), 3),
             Some(2)
         );
+    }
+
+    #[test]
+    fn hover_motion_easing_is_smooth_and_complete() {
+        assert!(cubic_bezier_ease(0.0).abs() < 1e-6);
+        assert!((cubic_bezier_ease(1.0) - 1.0).abs() < 1e-6);
+
+        let mut previous = 0.0;
+        for step in 1..=20 {
+            let value = cubic_bezier_ease(f64::from(step) / 20.0);
+            assert!(value >= previous - 1e-9, "easing must not go backwards");
+            previous = value;
+        }
+        // The curve is front-loaded: a quarter of the time covers most of it.
+        assert!(cubic_bezier_ease(0.25) > 0.5);
     }
 
     #[test]
