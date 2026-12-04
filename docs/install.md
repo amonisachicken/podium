@@ -34,7 +34,7 @@ layer-shell 的会话（本机 Pantheon）会自动退化为全屏窗口。
 
 ## 使用
 
-- **应用菜单**：搜索 “podium” 或「启动台」，点击图标即可显示（`podium toggle`）。
+- **应用菜单**：搜索 “Podium” 或「启动台」，点击图标即可显示（`podium toggle`）。
 - **命令行**：`~/.local/bin/podium toggle`（本机 `~/.local/bin` 不在 PATH 中，所以用绝对路径，
   或自行把它加入 PATH）。
 - **全局快捷键**：系统设置 → 键盘 → 自定义快捷键 → 命令填

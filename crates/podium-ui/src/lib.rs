@@ -289,7 +289,7 @@ fn capture_window(window: &gtk::ApplicationWindow, path: &std::path::Path) {
 fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::builder()
         .application(application)
-        .title("podium")
+        .title("Podium")
         .decorated(false)
         .default_width(1280)
         .default_height(800)

@@ -1,8 +1,8 @@
-# podium
+# Podium
 
-<img src="assets/podium-256.png" width="96" align="right" alt="podium icon">
+<img src="assets/podium-256.png" width="96" align="right" alt="Podium icon">
 
-A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland desktops, written in Rust with GTK4.
+Podium is a macOS Launchpad-style (pre-Tahoe) application launcher for Wayland desktops, written in Rust with GTK4.
 
 ![podium showing the first page of the grid](docs/screenshot.png)
 

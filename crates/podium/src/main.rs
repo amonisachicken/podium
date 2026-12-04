@@ -170,7 +170,7 @@ fn run_doctor() -> Result<ExitCode> {
     let locale = podium_core::LocaleChain::from_env();
 
     let mut out = String::new();
-    let _ = writeln!(out, "podium {}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "Podium {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "gtk: {}", podium_ui::gtk_version());
     let _ = writeln!(
         out,
