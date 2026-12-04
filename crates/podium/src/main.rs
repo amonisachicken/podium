@@ -186,12 +186,15 @@ fn run_doctor() -> Result<ExitCode> {
     let mut out = String::new();
     let _ = writeln!(out, "Podium {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "gtk: {}", podium_ui::gtk_version());
+    let overlay = if podium_ui::layer_shell_compiled() {
+        format!("{:?}", session.overlay_strategy())
+    } else {
+        "Fullscreen (layer-shell feature not compiled)".to_owned()
+    };
     let _ = writeln!(
         out,
-        "session: {:?} ({:?}), overlay: {:?}",
-        session.kind,
-        session.compositor,
-        session.overlay_strategy()
+        "session: {:?} ({:?}), overlay: {}",
+        session.kind, session.compositor, overlay
     );
     let _ = writeln!(out, "desktops: {}", session.desktops.join(", "));
     let _ = writeln!(

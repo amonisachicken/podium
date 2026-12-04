@@ -1024,6 +1024,14 @@ fn debug(message: &str) {
     }
 }
 
+/// Whether the binary was built with the optional layer-shell feature.
+///
+/// Detecting a compositor capability is not enough: a build without the
+/// feature always uses the fullscreen fallback.
+pub fn layer_shell_compiled() -> bool {
+    cfg!(all(feature = "layer-shell", target_os = "linux"))
+}
+
 /// Version of the GTK4 runtime podium was linked against, for `podium doctor`.
 pub fn gtk_version() -> String {
     format!(
