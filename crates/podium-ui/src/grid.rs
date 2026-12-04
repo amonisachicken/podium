@@ -2838,6 +2838,11 @@ impl PodiumGrid {
         let apps: Vec<_> = folder.apps().take(4).collect();
         let mini = size * 0.34;
         let gap = size * 0.06;
+        // Look icons up at the full tile size, not at the mini size: the icon
+        // theme has 24 px status variants (for example fcitx) that would
+        // otherwise replace the application icons in the preview.
+        let lookup = size.round().max(1.0) as i32;
+        let mini_scale = (mini / size) as f32;
         let positions = [
             (x + size * 0.14, y + size * 0.14),
             (x + size * 0.52, y + size * 0.14),
@@ -2846,9 +2851,10 @@ impl PodiumGrid {
         ];
         let _ = gap;
         for (app, (mx, my)) in apps.iter().zip(positions) {
-            if let Some(node) = icons.node(&app.entry.icon, mini.round() as i32) {
+            if let Some(node) = icons.node(&app.entry.icon, lookup) {
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(mx as f32, my as f32));
+                snapshot.scale(mini_scale, mini_scale);
                 snapshot.append_node(&node);
                 snapshot.restore();
             }
