@@ -49,10 +49,6 @@ const PAGE_SCROLL_SNAP_PX: f64 = 0.5;
 /// 0.45 s with cubic-bezier(0.25, 1.0, 0.35, 1.0).
 const ICON_MOTION_DURATION: Duration = Duration::from_millis(450);
 
-/// Dragging onto the icon itself always means "make a folder"; a small margin
-/// around the icon image makes the target easier to hit.
-const MERGE_ZONE_PADDING: f64 = 4.0;
-
 /// An insertion preview only appears after the pointer has rested on the same
 /// slot boundary for this long. Merge previews are immediate.
 const DRAG_INSERT_DELAY: Duration = Duration::from_millis(150);
@@ -255,25 +251,6 @@ fn insertion_index(
         target = target.min(item_count - 1);
     }
     (target != from).then_some(target)
-}
-
-/// Whether the pointer is inside the icon's merge zone for a page-local index.
-pub fn point_in_merge_zone(
-    metrics: &Metrics,
-    spec: GridSpec,
-    index_in_page: usize,
-    point: (f64, f64),
-) -> bool {
-    let rect = cell_rect(metrics, spec, index_in_page);
-    let content_height = metrics.icon + LABEL_SPACING + LABEL_HEIGHT;
-    let icon_y = rect.y + (rect.h - content_height) / 2.0;
-    let icon = Rect {
-        x: rect.x + (rect.w - metrics.icon) / 2.0 - MERGE_ZONE_PADDING,
-        y: icon_y - MERGE_ZONE_PADDING,
-        w: metrics.icon + 2.0 * MERGE_ZONE_PADDING,
-        h: metrics.icon + 2.0 * MERGE_ZONE_PADDING,
-    };
-    icon.contains(point.0, point.1)
 }
 
 fn panel_rect(width: f64, height: f64) -> Rect {
@@ -1517,35 +1494,31 @@ impl PodiumGrid {
             + f64::from(state.spec.columns) * (metrics.cell_w + metrics.gap_x)
             - metrics.gap_x;
 
-        // Points beyond the cell area at either side snap to the first/last
-        // cell of the page, so dropping right after an edge flip has a target.
-        let hover_index = if drag.current.0 <= metrics.origin_x {
-            (page_end > page_start).then_some(page_start)
-        } else if drag.current.0 >= grid_right {
-            (page_end > page_start).then_some(page_end - 1)
-        } else {
-            slot_at_clamped(&metrics, state.spec, drag.current.0, drag.current.1)
-                .map(|offset| page_start + offset)
-                .filter(|index| *index < page_end)
-        };
+        // A drop inside a cell targets that tile; only the gaps between cells
+        // reorder. The tile therefore never dodges the pointer while merging.
+        let hit = hit_test(&metrics, state.spec, drag.current.0, drag.current.1)
+            .map(|offset| page_start + offset)
+            .filter(|index| *index < page_end);
+        let hover_index = hit.or_else(|| {
+            if drag.current.0 <= metrics.origin_x {
+                (page_end > page_start).then_some(page_start)
+            } else if drag.current.0 >= grid_right {
+                (page_end > page_start).then_some(page_end - 1)
+            } else {
+                slot_at_clamped(&metrics, state.spec, drag.current.0, drag.current.1)
+                    .map(|offset| page_start + offset)
+                    .filter(|index| *index < page_end)
+            }
+        });
 
         let dragged_is_app = matches!(drag.item, ResolvedItem::App(_));
-        // On macOS an icon dropped on another icon only ever makes a folder;
-        // reordering happens between icons. The merge zone is therefore the
-        // icon image (plus a small margin), not the whole cell, and the merge
-        // preview never reorders, so the target cannot dodge the pointer.
-        let merge = hover_index
-            .filter(|index| *index != drag.index)
-            .filter(|index| {
-                matches!(
+        let merge = hit.filter(|index| *index != drag.index).filter(|index| {
+            dragged_is_app
+                && matches!(
                     state.visible.get(*index),
                     Some(ResolvedItem::App(_) | ResolvedItem::Folder(_))
                 )
-            })
-            .filter(|index| {
-                dragged_is_app
-                    && point_in_merge_zone(&metrics, state.spec, *index - page_start, drag.current)
-            });
+        });
 
         let candidate = if merge.is_some() {
             None
@@ -2622,28 +2595,26 @@ mod tests {
     }
 
     #[test]
-    fn merge_zone_is_the_icon_image() {
+    fn cells_merge_and_gaps_reorder() {
         let spec = GridSpec::new(7, 5);
         let metrics = metrics(1904.0, 962.0, spec);
         let rect = cell_rect(&metrics, spec, 3);
-        let content_height = metrics.icon + LABEL_SPACING + LABEL_HEIGHT;
-        let icon_y = rect.y + (rect.h - content_height) / 2.0;
-        let center = (rect.x + rect.w / 2.0, icon_y + metrics.icon / 2.0);
 
-        assert!(point_in_merge_zone(&metrics, spec, 3, center));
-        // The label below the icon and the cell corner are insertion targets.
-        assert!(!point_in_merge_zone(
-            &metrics,
-            spec,
-            3,
-            (center.0, icon_y + metrics.icon + LABEL_SPACING + 6.0)
-        ));
-        assert!(!point_in_merge_zone(
-            &metrics,
-            spec,
-            3,
-            (rect.x + 2.0, rect.y + 2.0)
-        ));
+        // Anywhere inside a tile is a hit, including the label area.
+        assert_eq!(
+            hit_test(&metrics, spec, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+            Some(3)
+        );
+        // The gap after the tile is not a cell, so it is an insertion target.
+        assert_eq!(
+            hit_test(
+                &metrics,
+                spec,
+                rect.x + rect.w + metrics.gap_x / 2.0,
+                rect.y + rect.h / 2.0
+            ),
+            None
+        );
     }
 
     #[test]
