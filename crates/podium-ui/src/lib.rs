@@ -103,6 +103,39 @@ popover button:hover {
 popover separator {
     background-color: rgba(255, 255, 255, 0.10);
 }
+popover.rename-popover,
+popover.rename-popover.background {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+popover.rename-popover > contents {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+}
+entry.podium-rename {
+    background-color: rgba(28, 28, 34, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 9px;
+    color: #ffffff;
+    caret-color: #ffffff;
+    font-size: 15px;
+    padding: 4px 10px;
+    min-height: 0;
+    box-shadow: none;
+    outline: none;
+}
+entry.podium-rename > text {
+    color: #ffffff;
+    background: transparent;
+}
+entry.podium-rename selection,
+entry.podium-rename > text > selection {
+    background-color: rgba(255, 255, 255, 0.25);
+    color: #ffffff;
+}
 ";
 
 /// What the process was asked to do.
@@ -139,7 +172,6 @@ struct UiState {
     spec: Cell<GridSpec>,
     layout_path: PathBuf,
     overlay_mode: Cell<OverlayMode>,
-    modal_open: Cell<u32>,
     was_active: Cell<bool>,
     shown_at: Cell<Option<Instant>>,
     active_since: Cell<Option<Instant>>,
@@ -173,7 +205,6 @@ pub fn run(
         spec: Cell::new(GridSpec::LAUNCHPAD),
         layout_path: layout_path(&xdg),
         overlay_mode: Cell::new(OverlayMode::Fullscreen),
-        modal_open: Cell::new(0),
         was_active: Cell::new(false),
         shown_at: Cell::new(None),
         active_since: Cell::new(None),
@@ -576,9 +607,11 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
 
     {
         let weak_state = Rc::downgrade(state);
-        grid.set_rename_callback(move |folder_index, current_name| {
-            if let Some(state) = weak_state.upgrade() {
-                prompt_rename(&state, folder_index, &current_name);
+        grid.set_rename_callback(move |folder_index, name| {
+            if let Some(state) = weak_state.upgrade()
+                && let Some(grid) = state.grid.borrow().clone()
+            {
+                apply_rename(&state, &grid, folder_index, name);
             }
         });
     }
@@ -623,100 +656,6 @@ fn apply_rename(state: &Rc<UiState>, grid: &PodiumGrid, folder_index: usize, nam
     if let Err(error) = save(&state.layout_path, &layout) {
         eprintln!("podium: failed to save layout: {error}");
     }
-}
-
-fn prompt_rename(state: &Rc<UiState>, folder_index: usize, current_name: &str) {
-    let Some(window) = state.window.borrow().clone() else {
-        return;
-    };
-    let Some(grid) = state.grid.borrow().clone() else {
-        return;
-    };
-
-    let messages = state.messages;
-    let dialog = gtk::Window::builder()
-        .title(messages.rename_folder_title())
-        .modal(true)
-        .transient_for(&window)
-        .default_width(360)
-        .build();
-    dialog.set_decorated(false);
-
-    let entry = gtk::Entry::builder()
-        .text(current_name)
-        .activates_default(true)
-        .margin_top(18)
-        .margin_bottom(12)
-        .margin_start(18)
-        .margin_end(18)
-        .build();
-
-    let cancel = gtk::Button::with_label(messages.cancel());
-    let save_button = gtk::Button::with_label(messages.save());
-    save_button.add_css_class("suggested-action");
-
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    actions.set_halign(gtk::Align::End);
-    actions.set_margin_bottom(14);
-    actions.set_margin_start(18);
-    actions.set_margin_end(18);
-    actions.append(&cancel);
-    actions.append(&save_button);
-
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.append(&entry);
-    content.append(&actions);
-    dialog.set_child(Some(&content));
-    dialog.set_default_widget(Some(&save_button));
-
-    state.modal_open.set(state.modal_open.get() + 1);
-
-    {
-        let dialog = dialog.clone();
-        let state = Rc::clone(state);
-        cancel.connect_clicked(move |_| {
-            state
-                .modal_open
-                .set(state.modal_open.get().saturating_sub(1));
-            dialog.close();
-        });
-    }
-    {
-        let dialog = dialog.clone();
-        let state = Rc::clone(state);
-        let grid = grid.clone();
-        let entry = entry.clone();
-        save_button.connect_clicked(move |_| {
-            state
-                .modal_open
-                .set(state.modal_open.get().saturating_sub(1));
-            dialog.close();
-            let name = entry.text().trim().to_owned();
-            if !name.is_empty() {
-                apply_rename(&state, &grid, folder_index, name);
-            }
-        });
-    }
-
-    let escape = gtk::EventControllerKey::new();
-    let dialog_for_escape = dialog.clone();
-    let state_for_escape = Rc::clone(state);
-    escape.connect_key_pressed(move |_, key, _, _| {
-        if key == gdk::Key::Escape {
-            state_for_escape
-                .modal_open
-                .set(state_for_escape.modal_open.get().saturating_sub(1));
-            dialog_for_escape.close();
-            glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
-        }
-    });
-    dialog.add_controller(escape);
-
-    dialog.present();
-    entry.grab_focus();
-    entry.select_region(0, -1);
 }
 
 fn install_wallpaper(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
@@ -910,7 +849,7 @@ fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
         let active_for = state.active_since.get().map(|at| at.elapsed());
         state.active_since.set(None);
 
-        if !window.is_visible() || !state.was_active.get() || state.modal_open.get() > 0 {
+        if !window.is_visible() || !state.was_active.get() {
             return;
         }
         // Ignore the focus flap that happens while a fullscreen window is being

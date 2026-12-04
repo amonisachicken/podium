@@ -433,6 +433,7 @@ struct State {
     messages: Messages,
     last_activation: Option<Instant>,
     folder_anim: Option<FolderAnim>,
+    renaming_folder: Option<usize>,
     edge_bounce: Option<EdgeBounce>,
     selected: Option<usize>,
     hovered: Option<usize>,
@@ -482,6 +483,7 @@ impl Default for State {
             messages: Messages::default(),
             last_activation: None,
             folder_anim: None,
+            renaming_folder: None,
             edge_bounce: None,
             selected: None,
             hovered: None,
@@ -597,6 +599,7 @@ mod imp {
         pub(super) labels: RefCell<HashMap<(String, i32, bool), pango::Layout>>,
         pub(super) ticking: Cell<bool>,
         pub(super) last_size: Cell<(i32, i32)>,
+        pub(super) rename_popover: RefCell<Option<gtk::Popover>>,
         pub(super) started: RefCell<Option<Instant>>,
         pub(super) presented: Cell<bool>,
         pub(super) show_started: RefCell<Option<Instant>>,
@@ -817,6 +820,169 @@ impl PodiumGrid {
         self.queue_draw();
     }
 
+    /// True when the click is on the folder title in the open folder.
+    fn title_hit(&self, state: &State, x: f64, y: f64) -> bool {
+        let GridMode::Folder { title } = &state.mode else {
+            return false;
+        };
+        let width = f64::from(self.width());
+        let height = f64::from(self.height());
+        let panel = panel_rect(width, height);
+        let layout = self.title_layout(title);
+        let (text_width, _) = layout.pixel_size();
+        let center = panel.x + panel.w / 2.0;
+        let rect = Rect {
+            x: center - f64::from(text_width) / 2.0 - 16.0,
+            y: panel.y + 12.0,
+            w: f64::from(text_width) + 32.0,
+            h: 34.0,
+        };
+        rect.contains(x, y)
+    }
+
+    fn rename_current_folder(&self) {
+        let state = self.imp().state.borrow();
+        let GridMode::Folder { title } = &state.mode else {
+            return;
+        };
+        let Some(index) = state.folder_index else {
+            return;
+        };
+        let title = title.clone();
+        drop(state);
+        self.start_folder_rename(index, &title);
+    }
+
+    /// Start the inline editor for a folder that is already open.
+    pub fn start_folder_rename(&self, folder_index: usize, name: &str) {
+        self.close_rename_editor();
+        {
+            let mut state = self.imp().state.borrow_mut();
+            if !state.mode.is_main() && state.folder_index == Some(folder_index) {
+                state.renaming_folder = Some(folder_index);
+            } else {
+                return;
+            }
+        }
+        self.queue_draw();
+
+        let popover = gtk::Popover::new();
+        popover.add_css_class("rename-popover");
+        popover.set_parent(self);
+        popover.set_has_arrow(false);
+        popover.set_position(gtk::PositionType::Bottom);
+        popover.set_autohide(true);
+
+        let entry = gtk::Entry::new();
+        entry.add_css_class("podium-rename");
+        entry.set_text(name);
+        entry.set_width_request(320);
+        popover.set_child(Some(&entry));
+
+        let width = f64::from(self.width());
+        let height = f64::from(self.height());
+        let panel = panel_rect(width, height);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(
+            (panel.x + panel.w / 2.0 - 160.0) as i32,
+            (panel.y + 18.0) as i32,
+            320,
+            30,
+        )));
+
+        *self.imp().rename_popover.borrow_mut() = Some(popover.clone());
+        let done = Rc::new(Cell::new(false));
+        let cancelled = Rc::new(Cell::new(false));
+
+        {
+            let grid = self.clone();
+            let popover = popover.clone();
+            let entry = entry.clone();
+            let entry_for_activate = entry.clone();
+            let done = done.clone();
+            entry.connect_activate(move |_| {
+                if done.replace(true) {
+                    return;
+                }
+                grid.commit_folder_rename(folder_index, entry_for_activate.text().as_str());
+                popover.popdown();
+            });
+        }
+
+        {
+            let key = gtk::EventControllerKey::new();
+            let popover = popover.clone();
+            let done = done.clone();
+            let cancelled = cancelled.clone();
+            key.connect_key_pressed(move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    if !done.replace(true) {
+                        cancelled.set(true);
+                    }
+                    popover.popdown();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+            entry.add_controller(key);
+        }
+
+        {
+            let grid = self.clone();
+            let entry = entry.clone();
+            let done = done.clone();
+            let cancelled = cancelled.clone();
+            popover.connect_closed(move |popover| {
+                popover.unparent();
+                grid.imp().rename_popover.borrow_mut().take();
+                grid.imp().state.borrow_mut().renaming_folder = None;
+                grid.queue_draw();
+                if !done.replace(true) && !cancelled.get() {
+                    grid.commit_folder_rename(folder_index, entry.text().as_str());
+                }
+            });
+        }
+
+        popover.popup();
+        entry.grab_focus();
+        entry.select_region(0, -1);
+    }
+
+    fn commit_folder_rename(&self, folder_index: usize, text: &str) {
+        let name = text.trim();
+        if name.is_empty() {
+            return;
+        }
+        let callback = self.imp().state.borrow().on_rename.clone();
+        if let Some(callback) = callback {
+            callback(folder_index, name.to_owned());
+        }
+    }
+
+    fn close_rename_editor(&self) {
+        if let Some(popover) = self.imp().rename_popover.borrow_mut().take() {
+            popover.popdown();
+            popover.unparent();
+        }
+    }
+
+    /// Open a folder from the context menu and start the inline editor once
+    /// the zoom animation has finished.
+    pub fn schedule_rename_after_open(&self, folder_index: usize) {
+        let grid = self.clone();
+        let delay =
+            Duration::from_millis(self.imp().state.borrow().settings.animation.folder_zoom_ms + 30);
+        glib::timeout_add_local_once(delay, move || {
+            let state = grid.imp().state.borrow();
+            let GridMode::Folder { title } = &state.mode else {
+                return;
+            };
+            let title = title.clone();
+            drop(state);
+            grid.start_folder_rename(folder_index, &title);
+        });
+    }
+
     pub fn set_started(&self, started: Instant) {
         self.imp().started.replace(Some(started));
     }
@@ -910,6 +1076,9 @@ impl PodiumGrid {
     }
 
     pub fn open_folder(&self, folder: &ResolvedFolder, index: usize) {
+        // Search results have their own order; always locate the folder in the
+        // main layout by its stable id so later operations use the right slot.
+        let index = self.main_folder_index(&folder.slot.id).unwrap_or(index);
         self.imp().state.borrow_mut().icon_motions.clear();
         let mut state = self.imp().state.borrow_mut();
         if !state.mode.is_main() {
@@ -1216,6 +1385,16 @@ impl PodiumGrid {
                 }
             }
 
+            if state.renaming_folder.is_some() {
+                return;
+            }
+
+            if !state.mode.is_main() && self.title_hit(&state, x, y) {
+                drop(state);
+                self.rename_current_folder();
+                return;
+            }
+
             if let Some(page) = self.dot_page_at(&state, x, y) {
                 drop(state);
                 self.request_page(page);
@@ -1245,7 +1424,7 @@ impl PodiumGrid {
 
     fn handle_secondary_click(&self, x: f64, y: f64) {
         enum Target {
-            Folder(usize, String, ResolvedFolder),
+            Folder(usize, ResolvedFolder),
             App(usize, Arc<AppEntry>),
         }
 
@@ -1258,17 +1437,15 @@ impl PodiumGrid {
                 return;
             };
             match state.visible.get(index) {
-                Some(ResolvedItem::Folder(folder)) => {
-                    Target::Folder(index, folder.slot.name.clone(), folder.clone())
-                }
+                Some(ResolvedItem::Folder(folder)) => Target::Folder(index, folder.clone()),
                 Some(ResolvedItem::App(app)) => Target::App(index, app.entry.clone()),
                 _ => return,
             }
         };
 
         match target {
-            Target::Folder(index, name, folder) => {
-                self.show_folder_menu(index, &name, &folder, x, y);
+            Target::Folder(index, folder) => {
+                self.show_folder_menu(index, &folder, x, y);
             }
             Target::App(_index, app) => {
                 self.show_app_menu(app, x, y);
@@ -1385,7 +1562,15 @@ impl PodiumGrid {
         popover.popup();
     }
 
-    fn show_folder_menu(&self, index: usize, name: &str, folder: &ResolvedFolder, x: f64, y: f64) {
+    fn main_folder_index(&self, folder_id: &str) -> Option<usize> {
+        let state = self.imp().state.borrow();
+        state.main_items.iter().position(
+            |item| matches!(item, ResolvedItem::Folder(folder) if folder.slot.id == folder_id),
+        )
+    }
+
+    fn show_folder_menu(&self, index: usize, folder: &ResolvedFolder, x: f64, y: f64) {
+        let index = self.main_folder_index(&folder.slot.id).unwrap_or(index);
         let (popover, menu) = self.menu_popover(x, y);
         let messages = self.imp().state.borrow().messages;
         let open = menu_button(messages.open());
@@ -1404,13 +1589,11 @@ impl PodiumGrid {
         {
             let grid = self.clone();
             let popover = popover.clone();
-            let name = name.to_owned();
+            let folder = folder.clone();
             rename.connect_clicked(move |_| {
                 popover.popdown();
-                let callback = grid.imp().state.borrow().on_rename.clone();
-                if let Some(callback) = callback {
-                    callback(index, name.clone());
-                }
+                grid.open_folder(&folder, index);
+                grid.schedule_rename_after_open(index);
             });
         }
         {
@@ -2380,7 +2563,9 @@ impl PodiumGrid {
             );
         }
 
-        if let GridMode::Folder { title } = &state.mode {
+        if state.renaming_folder.is_none()
+            && let GridMode::Folder { title } = &state.mode
+        {
             let layout = self.title_layout(title);
             let (text_width, _) = layout.pixel_size();
             snapshot.save();

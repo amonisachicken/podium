@@ -130,20 +130,6 @@ impl Messages {
         }
     }
 
-    pub fn rename_folder_title(self) -> &'static str {
-        match self.language {
-            Language::English => "Rename Folder",
-            Language::Chinese => "重命名文件夹",
-        }
-    }
-
-    pub fn cancel(self) -> &'static str {
-        match self.language {
-            Language::English => "Cancel",
-            Language::Chinese => "取消",
-        }
-    }
-
     pub fn save(self) -> &'static str {
         match self.language {
             Language::English => "Save",

@@ -8,6 +8,8 @@ Podium is a macOS Launchpad-style (pre-Tahoe) application launcher for Wayland d
 
 ![an open folder](docs/screenshot-folder.png)
 
+![renaming a folder inline](docs/screenshot-rename.png)
+
 > **Status: feature-complete for daily use.** The launcher runs as an on-demand overlay with search (including Chinese pinyin), folders, drag and drop, cross-page dragging, GPU-blurred wallpaper, a frosted-glass folder panel, Pantheon dock integration and a settings file. Remaining work is platform coverage and packaging (see the roadmap).
 
 ## What works today
@@ -28,7 +30,7 @@ Podium is a macOS Launchpad-style (pre-Tahoe) application launcher for Wayland d
 - **Custom search field**: a Gsk-drawn translucent rounded chrome with a stroked magnifier and a transparent `GtkEntry` on top, so the field looks like macOS 11-15 Launchpad instead of a themed GTK entry. Its styling sits in a widget provider above user-theme priority, which also removes the accent focus ring that user themes like WhiteSur draw.
 - **Keyboard driven**: arrows move the selection (and flip pages at the edges), PageUp/PageDown flip pages, Enter launches, Escape clears the search, then closes an open folder, then hides. Typing goes straight to the search field. Clicking empty space closes the launcher; releasing a drag never launches the dragged icon.
 - **Drag and drop**: pick up an icon and the other tiles make room; drop anywhere on another icon's tile to merge both into a folder (the tile stays put, so it cannot dodge the pointer), drop onto a folder to add to it, or drop in the gaps between tiles to reorder (the insertion preview appears after 150 ms of rest). Displaced neighbours slide to their new cell with LaunchNext's 0.45 s cubic-bezier motion. Every change is written to the layout immediately.
-- **Folders**: a folder tile previews up to four applications; clicking it opens a panel with its own 5x3 grid, page dots and keyboard navigation. Right-click a folder to open it, rename it or delete it (its applications return to the grid). Drag applications inside a folder to reorder them; dragging one past the panel closes the folder and keeps it under the pointer, so it can be reordered or merged into a new folder at the top level without letting go. Right-click a folder to open, rename or dissolve it (the applications return to the grid); a folder that loses its last application disappears. Escape or a click outside closes the panel with the zoom animation.
+- **Folders**: a folder tile previews up to four applications; clicking it opens a panel with its own 5x3 grid, page dots and keyboard navigation. Right-click a folder to open, rename or dissolve it; renaming (also by clicking the folder title) switches to an inline editor that commits on Enter or a click outside. Dissolving returns its applications to the grid. Drag applications inside a folder to reorder them; dragging one past the panel closes the folder and keeps it under the pointer, so it can be reordered or merged into a new folder at the top level without letting go. Right-click a folder to open, rename or dissolve it (the applications return to the grid); a folder that loses its last application disappears. Escape or a click outside closes the panel with the zoom animation.
 
 ## Build
 
