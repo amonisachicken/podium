@@ -50,6 +50,9 @@ const DRAG_MOVE_THRESHOLD: f64 = 6.0;
 const PAGE_SCROLL_CONVERGENCE: f64 = 0.14;
 const PAGE_SCROLL_SNAP_PX: f64 = 0.5;
 
+/// Folder open/close zoom, matching the Launchpad feel.
+const FOLDER_ANIM_DURATION: Duration = Duration::from_millis(240);
+
 /// Neighbour icons slide to their new cell with LaunchNext's hover motion:
 /// 0.45 s with cubic-bezier(0.25, 1.0, 0.35, 1.0).
 const ICON_MOTION_DURATION: Duration = Duration::from_millis(450);
@@ -79,7 +82,7 @@ const FOLDER_SPEC: GridSpec = GridSpec {
 };
 
 /// A layout edit requested by the user.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GridChange {
     /// Move the slot at `from` to `to` (top level indices).
     Move { from: usize, to: usize },
@@ -100,6 +103,14 @@ pub enum GridChange {
         folder_index: usize,
         from: usize,
         to: Option<usize>,
+    },
+    /// Dragged out of the folder panel: eject the app and keep dragging it at
+    /// the top level, at the pointer position.
+    EjectToRootAndDrag {
+        folder_index: usize,
+        from: usize,
+        to: Option<usize>,
+        at: (f64, f64),
     },
 }
 
@@ -258,6 +269,67 @@ fn insertion_index(
     (target != from).then_some(target)
 }
 
+fn folder_tile_rect(state: &State, width: f64, height: f64, main_index: usize) -> Rect {
+    let metrics = metrics(width, height, state.main_spec);
+    let per_page = state.main_spec.per_page();
+    let start = state.main_page * per_page;
+    let offset = main_index.saturating_sub(start);
+    let rect = cell_rect(&metrics, state.main_spec, offset);
+    let content_height = metrics.icon + LABEL_SPACING + LABEL_HEIGHT;
+    Rect {
+        x: rect.x + (rect.w - metrics.icon) / 2.0,
+        y: rect.y + (rect.h - content_height) / 2.0,
+        w: metrics.icon,
+        h: metrics.icon,
+    }
+}
+
+fn lerp_rect(from: &Rect, to: &Rect, t: f64) -> Rect {
+    Rect {
+        x: from.x + (to.x - from.x) * t,
+        y: from.y + (to.y - from.y) * t,
+        w: from.w + (to.w - from.w) * t,
+        h: from.h + (to.h - from.h) * t,
+    }
+}
+
+fn ease_out_cubic(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn step_folder_animation(state: &mut State) -> bool {
+    let Some(animation) = state.folder_anim.as_ref() else {
+        return true;
+    };
+    if animation.started.elapsed() < FOLDER_ANIM_DURATION {
+        return false;
+    }
+    let opening = animation.opening;
+    state.folder_anim = None;
+    if !opening {
+        state.mode = GridMode::Main;
+        state.spec = state.main_spec;
+        state.items = state.main_items.clone();
+        state.filter.clear();
+        state.page = state.main_page.min(
+            Paging::new(state.spec)
+                .page_count(state.items.len())
+                .saturating_sub(1),
+        );
+        state.position = state.page as f64;
+        state.velocity = 0.0;
+        state.selected = None;
+        state.hovered = None;
+        state.drag = None;
+        state.folder_index = None;
+        state.folder_id = None;
+        state.icon_motions.clear();
+        rebuild_visible(state);
+    }
+    true
+}
+
 fn panel_rect(width: f64, height: f64) -> Rect {
     let w = (width * 0.72)
         .clamp(560.0, 980.0)
@@ -340,6 +412,12 @@ struct Drag {
     flip_since: Option<Instant>,
 }
 
+struct FolderAnim {
+    opening: bool,
+    started: Instant,
+    tile: Rect,
+}
+
 struct IconMotion {
     from: (f64, f64),
     to: (f64, f64),
@@ -371,6 +449,7 @@ struct State {
     fps_last_us: i64,
     wallpaper: Option<gdk::Texture>,
     last_activation: Option<Instant>,
+    folder_anim: Option<FolderAnim>,
     selected: Option<usize>,
     hovered: Option<usize>,
     mode: GridMode,
@@ -416,6 +495,7 @@ impl Default for State {
             fps_last_us: 0,
             wallpaper: None,
             last_activation: None,
+            folder_anim: None,
             selected: None,
             hovered: None,
             mode: GridMode::Main,
@@ -767,29 +847,28 @@ impl PodiumGrid {
     }
 
     pub fn close_folder(&self) {
-        self.imp().state.borrow_mut().icon_motions.clear();
+        let width = f64::from(self.width());
+        let height = f64::from(self.height());
         let mut state = self.imp().state.borrow_mut();
         if state.mode.is_main() {
             return;
         }
-        state.mode = GridMode::Main;
-        state.spec = state.main_spec;
-        state.items = state.main_items.clone();
-        state.filter.clear();
-        state.page = state.main_page.min(
-            Paging::new(state.spec)
-                .page_count(state.items.len())
-                .saturating_sub(1),
-        );
-        state.position = state.page as f64;
-        state.velocity = 0.0;
-        state.selected = None;
-        state.hovered = None;
+        if state.folder_anim.as_ref().is_some_and(|anim| !anim.opening) {
+            return;
+        }
+        let tile = state
+            .folder_index
+            .map(|index| folder_tile_rect(&state, width, height, index))
+            .unwrap_or_else(|| panel_rect(width, height));
         state.drag = None;
-        state.folder_index = None;
-        state.folder_id = None;
-        rebuild_visible(&mut state);
+        state.icon_motions.clear();
+        state.folder_anim = Some(FolderAnim {
+            opening: false,
+            started: Instant::now(),
+            tile,
+        });
         drop(state);
+        self.ensure_tick();
         self.queue_draw();
     }
 
@@ -815,7 +894,16 @@ impl PodiumGrid {
         state.hovered = None;
         state.drag = None;
         rebuild_visible(&mut state);
+        let width = f64::from(self.width());
+        let height = f64::from(self.height());
+        let tile = folder_tile_rect(&state, width, height, index);
+        state.folder_anim = Some(FolderAnim {
+            opening: true,
+            started: Instant::now(),
+            tile,
+        });
         drop(state);
+        self.ensure_tick();
         self.queue_draw();
     }
 
@@ -957,8 +1045,9 @@ impl PodiumGrid {
                 f64::from(grid.height()),
                 Instant::now(),
             );
+            let folder_done = step_folder_animation(&mut state);
             let dragging = state.drag.is_some();
-            let done = page_done && !icons_active && !dragging;
+            let done = page_done && !icons_active && !dragging && folder_done;
             drop(state);
 
             grid.queue_draw();
@@ -1062,6 +1151,10 @@ impl PodiumGrid {
                 return;
             }
 
+            if state.folder_anim.is_some() {
+                return;
+            }
+
             let width = f64::from(self.width());
             let height = f64::from(self.height());
             if width <= 1.0 || height <= 1.0 {
@@ -1162,7 +1255,7 @@ impl PodiumGrid {
 
         let open = menu_button("Open");
         let rename = menu_button("Rename…");
-        let remove = menu_button("Delete Folder");
+        let remove = menu_button("Dissolve Folder");
 
         {
             let grid = self.clone();
@@ -1227,6 +1320,7 @@ impl PodiumGrid {
             }
             self.imp().state.borrow_mut().drag = Some(drag);
             self.queue_draw();
+            self.maybe_exit_folder_drag();
             return;
         }
 
@@ -1368,7 +1462,7 @@ impl PodiumGrid {
             return;
         }
         let mut state = self.imp().state.borrow_mut();
-        if state.drag.is_some() {
+        if state.drag.is_some() || state.folder_anim.is_some() {
             return;
         }
         if state.mode.is_main() && !state.filter.trim().is_empty() {
@@ -1425,6 +1519,7 @@ impl PodiumGrid {
         }
         self.imp().state.borrow_mut().drag = Some(drag);
         self.queue_draw();
+        self.maybe_exit_folder_drag();
     }
 
     fn handle_drag_end(&self) {
@@ -1533,6 +1628,97 @@ impl PodiumGrid {
         }
         state.last_activation = Some(Instant::now());
         true
+    }
+
+    /// Dragging an app out of the folder panel hands the drag back to the
+    /// top-level grid: the app is ejected and keeps following the pointer.
+    fn maybe_exit_folder_drag(&self) {
+        let (moved, pointer) = {
+            let state = self.imp().state.borrow();
+            let Some(drag) = state.drag.as_ref() else {
+                return;
+            };
+            if !matches!(drag.mode, DragMode::Folder { .. }) {
+                return;
+            }
+            (drag.moved, drag.current)
+        };
+        if !moved {
+            return;
+        }
+        let width = f64::from(self.width());
+        let height = f64::from(self.height());
+        if width <= 1.0 || height <= 1.0 {
+            return;
+        }
+        if panel_rect(width, height).contains(pointer.0, pointer.1) {
+            return;
+        }
+
+        let to = self.main_index_at(pointer.0, pointer.1);
+        let callback = self.imp().state.borrow().on_change.clone();
+        let Some(drag) = self.take_drag() else {
+            return;
+        };
+        let DragMode::Folder { folder_index } = drag.mode else {
+            self.imp().state.borrow_mut().drag = Some(drag);
+            return;
+        };
+        let Some(callback) = callback else {
+            self.imp().state.borrow_mut().drag = Some(drag);
+            return;
+        };
+        callback(GridChange::EjectToRootAndDrag {
+            folder_index,
+            from: drag.index,
+            to,
+            at: pointer,
+        });
+        self.queue_draw();
+    }
+
+    /// Continue a drag that came out of a folder, now in the main grid.
+    pub fn begin_main_drag_at(&self, index: usize, at: (f64, f64)) {
+        let mut state = self.imp().state.borrow_mut();
+        state.folder_anim = None;
+        state.mode = GridMode::Main;
+        state.spec = state.main_spec;
+        state.items = state.main_items.clone();
+        state.filter.clear();
+        state.folder_index = None;
+        state.folder_id = None;
+        state.icon_motions.clear();
+        rebuild_visible(&mut state);
+        if index >= state.visible.len() {
+            drop(state);
+            self.queue_draw();
+            return;
+        }
+        let per_page = state.spec.per_page();
+        state.page = (index / per_page).min(state.page_count().saturating_sub(1));
+        state.main_page = state.page;
+        state.position = state.page as f64;
+        state.velocity = 0.0;
+        state.selected = None;
+        state.hovered = None;
+        state.suppress_click = true;
+        state.drag_generation = state.drag_generation.wrapping_add(1);
+        state.drag = Some(Drag {
+            mode: DragMode::Main,
+            index,
+            item: state.visible[index].clone(),
+            start: at,
+            current: at,
+            target: None,
+            merge: None,
+            pending: None,
+            moved: true,
+            flip_side: None,
+            flip_since: None,
+        });
+        drop(state);
+        self.ensure_tick();
+        self.queue_draw();
     }
 
     fn cancel_drag(&self) {
@@ -1828,8 +2014,9 @@ impl PodiumGrid {
             return None;
         }
         let metrics = metrics(width, height, state.main_spec);
-        hit_test(&metrics, state.main_spec, x, y)
+        slot_at_clamped(&metrics, state.main_spec, x, y)
             .map(|offset| state.main_page * state.main_spec.per_page() + offset)
+            .filter(|index| *index < state.main_items.len())
     }
 
     // -----------------------------------------------------------------------
@@ -1915,6 +2102,31 @@ impl PodiumGrid {
         height: f64,
     ) {
         let panel = panel_rect(width, height);
+        self.draw_main_backdrop(snapshot, state, icons, width, height);
+
+        let animation = state.folder_anim.as_ref().map(|anim| {
+            let progress = (anim.started.elapsed().as_secs_f64()
+                / FOLDER_ANIM_DURATION.as_secs_f64())
+            .clamp(0.0, 1.0);
+            let eased = ease_out_cubic(progress);
+            if anim.opening {
+                (lerp_rect(&anim.tile, &panel, eased), 0.2 + 0.8 * eased)
+            } else {
+                (lerp_rect(&panel, &anim.tile, eased), 1.0 - 0.8 * eased)
+            }
+        });
+
+        if let Some((rect, opacity)) = animation {
+            snapshot.save();
+            snapshot.push_opacity(opacity);
+            snapshot.translate(&graphene::Point::new(rect.x as f32, rect.y as f32));
+            snapshot.scale(
+                (rect.w / panel.w.max(1.0)) as f32,
+                (rect.h / panel.h.max(1.0)) as f32,
+            );
+            snapshot.translate(&graphene::Point::new(-panel.x as f32, -panel.y as f32));
+        }
+
         let border = gdk::RGBA::new(1.0, 1.0, 1.0, 0.10);
         let radius = 28.0;
         let outline = gsk::RoundedRect::from_rect(
@@ -2021,6 +2233,33 @@ impl PodiumGrid {
         if let Some(drag) = state.drag.as_ref().filter(|drag| drag.moved) {
             self.draw_drag(snapshot, state, icons, &metrics, drag);
         }
+
+        if state.folder_anim.is_some() {
+            snapshot.pop();
+            snapshot.restore();
+        }
+    }
+
+    fn draw_main_backdrop(
+        &self,
+        snapshot: &gtk::Snapshot,
+        state: &State,
+        icons: &IconCache,
+        width: f64,
+        height: f64,
+    ) {
+        let metrics = metrics(width, height, state.main_spec);
+        let per_page = state.main_spec.per_page();
+        let start = state.main_page * per_page;
+        let end = (start + per_page).min(state.main_items.len());
+        for (offset, item) in state.main_items[start..end].iter().enumerate() {
+            let rect = cell_rect(&metrics, state.main_spec, offset);
+            self.draw_cell(snapshot, item, &rect, &metrics, icons, false, false);
+        }
+        snapshot.append_color(
+            &gdk::RGBA::new(0.0, 0.0, 0.0, 0.45),
+            &graphene::Rect::new(0.0, 0.0, width as f32, height as f32),
+        );
     }
 
     fn draw_page(
@@ -2826,6 +3065,29 @@ mod tests {
         }
         // The curve is front-loaded: a quarter of the time covers most of it.
         assert!(cubic_bezier_ease(0.25) > 0.5);
+    }
+
+    #[test]
+    fn folder_animation_eases_from_tile_to_panel() {
+        let tile = Rect {
+            x: 100.0,
+            y: 200.0,
+            w: 72.0,
+            h: 72.0,
+        };
+        let panel = Rect {
+            x: 400.0,
+            y: 250.0,
+            w: 900.0,
+            h: 600.0,
+        };
+        let start = lerp_rect(&tile, &panel, ease_out_cubic(0.0));
+        let end = lerp_rect(&tile, &panel, ease_out_cubic(1.0));
+        assert!((start.x - tile.x).abs() < f64::EPSILON);
+        assert!((start.w - tile.w).abs() < f64::EPSILON);
+        assert!((end.x - panel.x).abs() < f64::EPSILON);
+        assert!((end.w - panel.w).abs() < f64::EPSILON);
+        assert!(ease_out_cubic(0.5) > 0.5);
     }
 
     #[test]

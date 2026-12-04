@@ -354,6 +354,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
                 return;
             };
             let mut layout = state.layout.borrow_mut();
+            let mut drag_out = None;
             match change {
                 GridChange::Move { from, to } => {
                     layout.move_item(from, to);
@@ -381,9 +382,33 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
                 } => {
                     layout.eject_folder_item(folder_index, from, to);
                 }
+                GridChange::EjectToRootAndDrag {
+                    folder_index,
+                    from,
+                    to,
+                    at,
+                } => {
+                    let ejected = match layout.items.get(folder_index) {
+                        Some(podium_core::Slot::Folder(folder)) => {
+                            folder.items.get(from).map(|app| app.id.clone())
+                        }
+                        _ => None,
+                    };
+                    if ejected.is_some() {
+                        layout.eject_folder_item(folder_index, from, to);
+                    }
+                    drag_out = ejected.map(|id| (id, at));
+                }
             }
             let resolved = resolve(&layout, &state.snapshot, state.spec.get());
-            grid_for_change.set_items(resolved.items);
+            grid_for_change.set_items(resolved.items.clone());
+            if let Some((id, at)) = drag_out
+                && let Some(index) = resolved.items.iter().position(
+                    |item| matches!(item, podium_core::ResolvedItem::App(app) if app.entry.id == id),
+                )
+            {
+                grid_for_change.begin_main_drag_at(index, at);
+            }
             if let Err(error) = save(&state.layout_path, &layout) {
                 eprintln!("podium: failed to save layout: {error}");
             }
