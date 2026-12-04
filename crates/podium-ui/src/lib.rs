@@ -11,9 +11,9 @@
 //!
 //! The icon grid is the custom [`grid::PodiumGrid`] widget.
 
+mod dock;
 mod grid;
 mod icons;
-mod plank;
 mod search;
 mod wallpaper;
 

@@ -1244,7 +1244,7 @@ impl PodiumGrid {
                 self.show_folder_menu(index, &name, &folder, x, y);
             }
             Target::App(_index, app) => {
-                if let Some(dock) = crate::plank::Plank::detect() {
+                if let Some(dock) = crate::dock::Dock::detect() {
                     self.show_app_menu(app, dock, x, y);
                 }
             }
@@ -1303,9 +1303,9 @@ impl PodiumGrid {
         (popover, menu)
     }
 
-    fn show_app_menu(&self, app: Arc<AppEntry>, dock: crate::plank::Plank, x: f64, y: f64) {
+    fn show_app_menu(&self, app: Arc<AppEntry>, dock: crate::dock::Dock, x: f64, y: f64) {
         let (popover, menu) = self.menu_popover(x, y);
-        let pinned = dock.is_pinned(&app.source);
+        let pinned = dock.is_pinned(app.id.as_str());
         let pin = menu_button(if pinned {
             "Already in Dock"
         } else {
@@ -1316,9 +1316,9 @@ impl PodiumGrid {
             let popover = popover.clone();
             pin.connect_clicked(move |_| {
                 popover.popdown();
-                match dock.pin(&app.source) {
-                    Ok(path) => debug_log(&format!("pinned to Plank: {}", path.display())),
-                    Err(error) => eprintln!("podium: failed to pin to Plank: {error}"),
+                match dock.pin(app.id.as_str()) {
+                    Ok(()) => debug_log(&format!("pinned {} to the Pantheon dock", app.id)),
+                    Err(error) => eprintln!("podium: failed to pin to the dock: {error}"),
                 }
             });
         }

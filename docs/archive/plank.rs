@@ -1,3 +1,8 @@
+// ARCHIVED: Plank (the X11 dock) pinning, kept for a future podium-x11 build.
+// Plank only runs under X11, while podium targets Wayland, so this module is
+// not compiled. The Pantheon dock integration (io.elementary.dock) lives in
+// crates/podium-ui/src/dock.rs.
+//
 //! Pinning applications into a running Plank dock.
 //!
 //! Modern Plank keeps its dock item list in GSettings
