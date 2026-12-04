@@ -13,6 +13,7 @@
 
 mod grid;
 mod icons;
+mod search;
 mod wallpaper;
 
 use std::cell::{Cell, RefCell};
@@ -48,19 +49,9 @@ window.csd,
     background-color: transparent;
 }
 .search-shell {
-    background-color: #23232b;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 14px;
-    padding: 4px 10px;
-}
-.search-shell * {
-    background-image: none;
-    background-color: #23232b;
+    background: none;
     border: none;
-    outline: none;
-    box-shadow: none;
-    color: rgba(255, 255, 255, 0.92);
-    font-size: 15px;
+    padding: 0;
 }
 ";
 
@@ -290,19 +281,14 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 
-    let search = gtk::Entry::builder()
-        .placeholder_text("Search applications")
-        .width_chars(36)
-        .has_frame(false)
-        .build();
-    search.add_css_class("podium-search");
+    let (search_chrome, search) = search::bar();
 
     let search_shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     search_shell.add_css_class("search-shell");
     search_shell.set_halign(gtk::Align::Center);
-    search_shell.set_margin_top(64);
-    search_shell.set_margin_bottom(8);
-    search_shell.append(&search);
+    search_shell.set_margin_top(20);
+    search_shell.set_margin_bottom(6);
+    search_shell.append(&search_chrome);
 
     let grid = PodiumGrid::new();
     grid.set_margin_start(8);

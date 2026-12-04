@@ -2105,6 +2105,23 @@ impl PodiumGrid {
     ) {
         let panel = panel_rect(width, height);
 
+        // Fade the root grid out while the folder zooms in, and back in while
+        // it zooms out. With no animation the background stays the wallpaper.
+        if let Some(anim) = state.folder_anim.as_ref() {
+            let progress = (anim.started.elapsed().as_secs_f64()
+                / FOLDER_ANIM_DURATION.as_secs_f64())
+            .clamp(0.0, 1.0);
+            let eased = ease_out_cubic(progress);
+            let opacity = if anim.opening { 1.0 - eased } else { eased };
+            if opacity > 0.002 {
+                snapshot.save();
+                snapshot.push_opacity(opacity);
+                self.draw_root_grid(snapshot, state, icons, width, height);
+                snapshot.pop();
+                snapshot.restore();
+            }
+        }
+
         let animation = state.folder_anim.as_ref().map(|anim| {
             let progress = (anim.started.elapsed().as_secs_f64()
                 / FOLDER_ANIM_DURATION.as_secs_f64())
@@ -2238,6 +2255,24 @@ impl PodiumGrid {
         if state.folder_anim.is_some() {
             snapshot.pop();
             snapshot.restore();
+        }
+    }
+
+    fn draw_root_grid(
+        &self,
+        snapshot: &gtk::Snapshot,
+        state: &State,
+        icons: &IconCache,
+        width: f64,
+        height: f64,
+    ) {
+        let metrics = metrics(width, height, state.main_spec);
+        let per_page = state.main_spec.per_page();
+        let start = state.main_page * per_page;
+        let end = (start + per_page).min(state.main_items.len());
+        for (offset, item) in state.main_items[start..end].iter().enumerate() {
+            let rect = cell_rect(&metrics, state.main_spec, offset);
+            self.draw_cell(snapshot, item, &rect, &metrics, icons, false, false);
         }
     }
 
