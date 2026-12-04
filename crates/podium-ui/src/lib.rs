@@ -183,6 +183,7 @@ struct UiState {
     overlay_mode: Cell<OverlayMode>,
     was_active: Cell<bool>,
     shown_at: Cell<Option<Instant>>,
+    hidden_at: Cell<Option<Instant>>,
     active_since: Cell<Option<Instant>>,
 }
 
@@ -216,6 +217,7 @@ pub fn run(
         overlay_mode: Cell::new(OverlayMode::Fullscreen),
         was_active: Cell::new(false),
         shown_at: Cell::new(None),
+        hidden_at: Cell::new(None),
         active_since: Cell::new(None),
     });
 
@@ -286,6 +288,16 @@ fn toggle(application: &gtk::Application, state: &Rc<UiState>) {
     if window.is_visible() {
         debug("hiding overlay");
         hide_window(&window, state);
+    } else if state
+        .hidden_at
+        .get()
+        .is_some_and(|at| at.elapsed() < Duration::from_millis(500))
+    {
+        // A click on Podium's own dock icon can race the focus-loss hide:
+        // the dock activation arrives just after the window was hidden and
+        // would immediately show it again. Treat that activation as the click
+        // that closed the launcher.
+        debug("ignoring toggle right after hiding");
     } else {
         debug("showing overlay");
         show_window(&window, state);
@@ -301,11 +313,13 @@ fn hide_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
         // folder state now so the next show starts on the main grid.
         grid.close_folder_immediate();
     }
+    state.hidden_at.set(Some(Instant::now()));
     window.set_visible(false);
 }
 
 fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     refresh_apps(state);
+    state.hidden_at.set(None);
     state.was_active.set(false);
     state.active_since.set(None);
     state.shown_at.set(Some(Instant::now()));

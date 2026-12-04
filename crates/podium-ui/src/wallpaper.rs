@@ -146,9 +146,16 @@ pub fn blurred_texture(
         return None;
     }
 
-    let scale = (width / texture_width).max(height / texture_height);
-    let offset_x = (width - texture_width * scale) / 2.0;
-    let offset_y = (height - texture_height * scale) / 2.0;
+    // Blurring samples transparent pixels outside the image, which leaves a
+    // soft transparent ring at the texture borders. Draw an overscanned image
+    // and render only the central viewport, so the visible edges are sampled
+    // from inside the blurred wallpaper instead of from its border.
+    let pad = (radius * 1.5).ceil().max(8.0);
+    let out_width = width + pad * 2.0;
+    let out_height = height + pad * 2.0;
+    let scale = (out_width / texture_width).max(out_height / texture_height);
+    let offset_x = (out_width - texture_width * scale) / 2.0 - pad;
+    let offset_y = (out_height - texture_height * scale) / 2.0 - pad;
 
     let snapshot = gtk::Snapshot::new();
     snapshot.push_blur(radius);
