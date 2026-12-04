@@ -2,7 +2,9 @@
 
 A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland desktops, written in Rust with GTK4.
 
-> **Status: milestone 1.** The core is implemented and tested, and the launcher now runs as an on-demand overlay with single-instance toggle (`podium toggle` / `service` / `quit`) and layer-shell support. The icon grid is still a `GtkFlowBox`; the custom paged grid, folders and drag & drop are next.
+![podium showing the first page of the grid](docs/screenshot.png)
+
+> **Status: milestone 2.** The core is implemented and tested, the overlay runs with single-instance toggle, and the icon grid is now a custom `Gsk`-rendered widget with spring page animation, keyboard navigation and live search. Folders, drag & drop and the blurred wallpaper are next.
 
 ## What works today
 
@@ -14,10 +16,12 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 - **Wayland session detection** (niri, Hyprland, Sway, KDE, GNOME) and the overlay strategy decision (layer-shell vs fullscreen fallback).
 - **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and focus loss hide it; launching an app closes it.
 - **Single instance**: `podium toggle` toggles the running instance through `GtkApplication` activation, `podium service` preloads the window without showing it, `podium quit` stops it. No pid files.
+- **Custom paged grid**: a `GtkWidget` that paints icons and labels with Gsk render nodes (cached per size), a 7x5 grid from the monitor size, spring page snapping, page dots, hover and keyboard selection, and a search filter that flattens folders into ranked results.
+- **Keyboard driven**: arrows move the selection (and flip pages at the edges), PageUp/PageDown flip pages, Enter launches, Escape hides. Typing goes straight to the search field.
 
 ## Build
 
-Requires GTK4 development files (4.14 or newer for the upcoming renderer) and Rust 1.88+.
+Requires GTK4 development files (4.14 or newer) and Rust 1.88+.
 
 ```sh
 # Arch / CachyOS
@@ -63,6 +67,14 @@ cargo run -p podium -- doctor
 cargo run -p podium -- layout
 ```
 
+### Debug aids
+
+| Variable | Effect |
+|---|---|
+| `PODIUM_DEBUG=1` | print overlay mode, grid size, page changes to stderr |
+| `PODIUM_NO_AUTO_HIDE=1` | keep the overlay open when it loses focus (test environments) |
+| `PODIUM_SCREENSHOT=/tmp/podium.png` | render the window to a PNG after showing and exit |
+
 ## Layout
 
 ```
@@ -75,6 +87,8 @@ crates/
 docs/
   launchnext-research.md   how LaunchNext does it, and what is worth copying
   tech-route.md            the platform constraints and the chosen architecture
+  layout-format.md         why the layout is a flat JSON list and what to use if that changes
+  hotkey.md                binding a key and starting podium at login
 ```
 
 The UI depends on the core, never the other way around. `podium-core` has no GTK dependency and its test suite runs headless.
@@ -89,8 +103,8 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 ## Roadmap
 
 1. ~~Layer-shell overlay + `podium toggle` + single instance~~ (done; `GlobalShortcuts` portal registration still pending, compositor keybinds work today).
-2. Custom paged grid widget (Gsk snapshot, spring physics, rubber-band paging).
-3. Folders, drag & drop, icon texture cache.
+2. ~~Custom paged grid widget (Gsk render nodes, spring page snapping, search)~~ (done).
+3. Folders, drag & drop, rubber-band paging.
 4. Wallpaper blur + folder backdrop blur.
 5. Pinyin search, icon theming polish, packaging (Flatpak, AUR, deb).
 

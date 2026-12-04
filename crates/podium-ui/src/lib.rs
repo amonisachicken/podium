@@ -2,46 +2,58 @@
 //!
 //! The window is an on-demand overlay, not a regular application window:
 //!
-//! * the process stays alive while hidden (the app holds itself), so a second
-//!   `podium` invocation only toggles the existing window through
-//!   `GApplication` activation;
+//! * the process stays alive while hidden, so a second `podium` invocation only
+//!   toggles the existing window through `GApplication` activation;
 //! * on compositors that implement `zwlr_layer_shell_v1` the window is anchored
 //!   to every edge on the overlay layer with exclusive keyboard focus;
 //! * everywhere else (GNOME, Pantheon, ...) it falls back to a fullscreen
 //!   toplevel.
 //!
-//! The icon grid is still a `GtkFlowBox`. Replacing it with the custom paged
-//! grid is the next milestone; everything above that (window strategy,
-//! activation, focus handling) stays.
+//! The icon grid is the custom [`grid::PodiumGrid`] widget.
+
+mod grid;
+mod icons;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, gio, glib, graphene};
 
-use podium_core::{AppEntry, IconSpec, score};
+use podium_core::{AppEntry, GridSpec, Layout, ScanSnapshot, resolve};
+
+use grid::PodiumGrid;
+use icons::IconCache;
 
 const APP_ID: &str = "dev.podium.Podium";
-const ICON_SIZE: i32 = 72;
 
 /// Minimum time the overlay stays visible before focus loss can hide it.
 const MIN_VISIBLE: Duration = Duration::from_millis(350);
 
 const CSS: &str = r"
-window.podium-overlay {
+window,
+window.background,
+window.csd,
+.podium-root {
+    background-image: none;
     background-color: #14141a;
 }
-entry.podium-search {
-    font-size: 15px;
-    padding: 6px 12px;
-    border-radius: 10px;
+.search-shell {
+    background-color: #23232b;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 14px;
+    padding: 4px 10px;
 }
-flowboxchild {
-    padding: 6px;
+.search-shell * {
+    background-image: none;
+    background-color: #23232b;
+    border: none;
+    outline: none;
+    box-shadow: none;
+    color: rgba(255, 255, 255, 0.92);
+    font-size: 15px;
 }
 ";
 
@@ -56,21 +68,12 @@ pub enum UiCommand {
     Quit,
 }
 
-/// How the overlay surface was created.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OverlayMode {
-    LayerShell,
-    Fullscreen,
-}
-
 struct UiState {
     window: RefCell<Option<gtk::ApplicationWindow>>,
-    search: RefCell<Option<gtk::SearchEntry>>,
-    launchers: RefCell<Option<Rc<HashMap<String, gio::AppInfo>>>>,
-    entries: Vec<Arc<AppEntry>>,
-    /// Whether the overlay has received focus since it was last shown. Hiding
-    /// on focus loss before that would make it flash on compositors that focus
-    /// new surfaces slowly.
+    search: RefCell<Option<gtk::Entry>>,
+    grid: RefCell<Option<PodiumGrid>>,
+    layout: Layout,
+    snapshot: ScanSnapshot,
     was_active: Cell<bool>,
     shown_at: Cell<Option<Instant>>,
 }
@@ -78,12 +81,13 @@ struct UiState {
 /// Run the launcher and block until it exits.
 ///
 /// Returns the process exit code.
-pub fn run(entries: Vec<Arc<AppEntry>>, command: UiCommand) -> i32 {
+pub fn run(layout: Layout, snapshot: ScanSnapshot, command: UiCommand) -> i32 {
     let state = Rc::new(UiState {
         window: RefCell::new(None),
         search: RefCell::new(None),
-        launchers: RefCell::new(None),
-        entries,
+        grid: RefCell::new(None),
+        layout,
+        snapshot,
         was_active: Cell::new(false),
         shown_at: Cell::new(None),
     });
@@ -97,10 +101,6 @@ pub fn run(entries: Vec<Arc<AppEntry>>, command: UiCommand) -> i32 {
         let state = Rc::clone(&state);
         move |application, command_line| handle_command_line(application, command_line, &state)
     });
-
-    // No `hold()`: GtkApplication already keeps the process alive while a
-    // window exists, and holding here would also keep *secondary* instances
-    // alive after they forward their command line to the primary.
 
     let code = application.run_with_args(&["podium", command.argument()]);
     i32::from(code)
@@ -151,19 +151,14 @@ fn ensure_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::Ap
 }
 
 fn toggle(application: &gtk::Application, state: &Rc<UiState>) {
-    if let Some(window) = state.window.borrow().clone() {
-        if window.is_visible() {
-            debug("hiding overlay");
-            window.set_visible(false);
-        } else {
-            debug("showing overlay");
-            show_window(&window, state);
-        }
-        return;
-    }
-
     let window = ensure_window(application, state);
-    show_window(&window, state);
+    if window.is_visible() {
+        debug("hiding overlay");
+        window.set_visible(false);
+    } else {
+        debug("showing overlay");
+        show_window(&window, state);
+    }
 }
 
 fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
@@ -172,6 +167,44 @@ fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     window.present();
     if let Some(search) = state.search.borrow().as_ref() {
         search.grab_focus();
+    }
+
+    // Debug aid for screenshots on compositors where external tools are not
+    // available: render the window to a PNG and exit.
+    if let Some(path) = std::env::var_os("PODIUM_SCREENSHOT") {
+        let window = window.clone();
+        glib::timeout_add_local_once(Duration::from_millis(600), move || {
+            capture_window(&window, std::path::Path::new(&path));
+            if let Some(application) = window.application() {
+                application.quit();
+            }
+        });
+    }
+}
+
+/// Render the window into a PNG using the widget paintable and the Gsk
+/// renderer. Used by `PODIUM_SCREENSHOT` for visual checks without an external
+/// screenshot tool.
+fn capture_window(window: &gtk::ApplicationWindow, path: &std::path::Path) {
+    let paintable = gtk::WidgetPaintable::new(Some(window));
+    let width = f64::from(window.width().max(1));
+    let height = f64::from(window.height().max(1));
+
+    let snapshot = gtk::Snapshot::new();
+    paintable.snapshot(&snapshot, width, height);
+    let Some(node) = snapshot.to_node() else {
+        eprintln!("podium: could not snapshot the window");
+        return;
+    };
+    let Some(renderer) = window.native().and_then(|native| native.renderer()) else {
+        eprintln!("podium: window has no renderer");
+        return;
+    };
+
+    let texture = renderer.render_texture(&node, None::<&graphene::Rect>);
+    match texture.save_to_png(path) {
+        Ok(()) => debug(&format!("screenshot saved to {}", path.display())),
+        Err(error) => eprintln!("podium: failed to save screenshot: {error}"),
     }
 }
 
@@ -189,104 +222,172 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     let mode = setup_overlay(&window);
     debug(&format!("overlay mode: {mode:?}"));
 
-    if let Some(display) = gdk::Display::default() {
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(CSS);
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
+    let display = gdk::Display::default().expect("a display");
+    let monitor = primary_monitor(&display);
+    let spec = monitor.as_ref().map_or(GridSpec::LAUNCHPAD, |monitor| {
+        let geometry = monitor.geometry();
+        GridSpec::for_logical_size(f64::from(geometry.width()), f64::from(geometry.height()))
+    });
+    let scale = monitor.as_ref().map_or(2, gdk::Monitor::scale_factor);
 
-    let search = gtk::SearchEntry::builder()
+    let provider = gtk::CssProvider::new();
+    provider.connect_parsing_error(|_, section, error| {
+        eprintln!(
+            "podium: CSS error at {}: {error}",
+            section.start_location().lines()
+        );
+    });
+    provider.load_from_string(CSS);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+
+    let search = gtk::Entry::builder()
         .placeholder_text("Search applications")
         .width_chars(36)
-        .halign(gtk::Align::Center)
-        .margin_top(72)
-        .margin_bottom(28)
+        .has_frame(false)
         .build();
     search.add_css_class("podium-search");
 
-    let flow = gtk::FlowBox::builder()
-        .max_children_per_line(9)
-        .min_children_per_line(4)
-        .row_spacing(18)
-        .column_spacing(18)
-        .homogeneous(true)
-        .selection_mode(gtk::SelectionMode::None)
-        .valign(gtk::Align::Start)
-        .margin_top(12)
-        .margin_bottom(48)
-        .margin_start(48)
-        .margin_end(48)
-        .build();
+    let search_shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    search_shell.add_css_class("search-shell");
+    search_shell.set_halign(gtk::Align::Center);
+    search_shell.set_margin_top(64);
+    search_shell.set_margin_bottom(8);
+    search_shell.append(&search);
 
-    let icon_theme = gtk::IconTheme::for_display(&gdk::Display::default().expect("a display"));
+    let grid = PodiumGrid::new();
+    grid.set_margin_start(8);
+    grid.set_margin_end(8);
+
+    let entries: HashMap<_, _> = state
+        .snapshot
+        .entries
+        .iter()
+        .map(|entry| (entry.id.clone(), entry.clone()))
+        .collect();
+    let icons = Rc::new(IconCache::new(gtk::IconTheme::for_display(&display), scale));
+    let resolved = resolve(&state.layout, &state.snapshot, spec);
+    grid.set_data(resolved.items, entries, spec, icons);
+
     let launchers: Rc<HashMap<String, gio::AppInfo>> = Rc::new(
         gio::AppInfo::all()
             .into_iter()
             .filter_map(|app| app.id().map(|id| (id.to_string(), app)))
             .collect(),
     );
-    *state.launchers.borrow_mut() = Some(Rc::clone(&launchers));
-
-    for entry in &state.entries {
-        let tile = app_tile(entry, &icon_theme, &launchers, state);
-        tile.set_widget_name(&entry.name);
-        flow.append(&tile);
+    {
+        let launchers = Rc::clone(&launchers);
+        let weak_state = Rc::downgrade(state);
+        grid.set_activate_callback(move |entry| {
+            launch(&entry, &launchers);
+            if let Some(state) = weak_state.upgrade()
+                && let Some(window) = state.window.borrow().as_ref()
+            {
+                window.set_visible(false);
+            }
+        });
     }
 
-    let scrolled = gtk::ScrolledWindow::builder()
-        .child(&flow)
-        .vexpand(true)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .build();
-
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.append(&search);
-    content.append(&scrolled);
+    content.add_css_class("podium-root");
+    content.append(&search_shell);
+    content.append(&grid);
     window.set_child(Some(&content));
 
-    connect_search(&search, &flow);
-    connect_keyboard(&window);
+    connect_search(&search, &grid);
+    connect_keyboard(&window, &search, &grid);
     connect_focus(&window, state);
 
     *state.search.borrow_mut() = Some(search);
+    *state.grid.borrow_mut() = Some(grid);
 
     window
 }
 
-fn connect_search(search: &gtk::SearchEntry, flow: &gtk::FlowBox) {
-    let flow = flow.clone();
-    search.connect_search_changed(move |search| {
-        let query = search.text();
-        let query = query.trim();
-        let mut child = flow.first_child();
-        while let Some(widget) = child {
-            let next = widget.next_sibling();
-            widget.set_visible(query.is_empty() || score(query, &widget.widget_name()).is_some());
-            child = next;
-        }
+fn primary_monitor(display: &gdk::Display) -> Option<gdk::Monitor> {
+    display
+        .monitors()
+        .item(0)
+        .and_then(|object| object.downcast::<gdk::Monitor>().ok())
+}
+
+fn connect_search(search: &gtk::Entry, grid: &PodiumGrid) {
+    let grid = grid.clone();
+    search.connect_changed(move |search| {
+        grid.set_filter(search.text().as_str());
     });
 }
 
-fn connect_keyboard(window: &gtk::ApplicationWindow) {
-    let escape = gtk::EventControllerKey::new();
-    let window_clone = window.clone();
-    escape.connect_key_pressed(move |_, key, _, _| {
-        if key == gdk::Key::Escape {
-            debug("escape pressed");
-            window_clone.set_visible(false);
-            glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
+fn connect_keyboard(window: &gtk::ApplicationWindow, search: &gtk::Entry, grid: &PodiumGrid) {
+    let controller = gtk::EventControllerKey::new();
+    // Capture: the grid must see arrows and Enter before the search entry does.
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+
+    let window_for_keys = window.clone();
+    let search = search.clone();
+    let grid = grid.clone();
+
+    controller.connect_key_pressed(move |_, key, _, _| {
+        let search_empty = search.text().is_empty();
+
+        match key {
+            gdk::Key::Escape => {
+                debug("escape pressed");
+                window_for_keys.set_visible(false);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Left if search_empty => {
+                grid.move_selection(-1, 0);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Right if search_empty => {
+                grid.move_selection(1, 0);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Up => {
+                grid.move_selection(0, -1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Down => {
+                grid.move_selection(0, 1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Page_Up => {
+                grid.previous_page();
+                glib::Propagation::Stop
+            }
+            gdk::Key::Page_Down => {
+                grid.next_page();
+                glib::Propagation::Stop
+            }
+            gdk::Key::Return | gdk::Key::KP_Enter => {
+                if grid.activate_selected() {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+            _ => glib::Propagation::Proceed,
         }
     });
-    window.add_controller(escape);
+
+    window.add_controller(controller);
 }
 
 fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
+    // Development aid: some test environments never grant focus, and keeping
+    // the overlay open makes screenshots and manual inspection possible.
+    if std::env::var_os("PODIUM_NO_AUTO_HIDE").is_some() {
+        window.connect_close_request(|window| {
+            window.set_visible(false);
+            glib::Propagation::Stop
+        });
+        return;
+    }
+
     let state = Rc::clone(state);
     window.connect_notify_local(Some("is-active"), move |window, _| {
         if window.is_active() {
@@ -296,14 +397,14 @@ fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
         if !window.is_visible() || !state.was_active.get() {
             return;
         }
-        // Give the compositor time to finish focusing a freshly mapped surface,
-        // and a moment to hand focus back when the pointer leaves.
+
         let elapsed = state.shown_at.get().map_or(MIN_VISIBLE, |at| at.elapsed());
         let delay = if elapsed < MIN_VISIBLE {
             MIN_VISIBLE - elapsed + Duration::from_millis(60)
         } else {
             Duration::from_millis(140)
         };
+
         let window = window.clone();
         let state = Rc::clone(&state);
         glib::timeout_add_local_once(delay, move || {
@@ -315,65 +416,9 @@ fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     });
 
     window.connect_close_request(|window| {
-        // Closing the overlay from the compositor hides it; the launcher keeps
-        // running so the next activation is instant.
         window.set_visible(false);
         glib::Propagation::Stop
     });
-}
-
-fn app_tile(
-    entry: &AppEntry,
-    icon_theme: &gtk::IconTheme,
-    launchers: &Rc<HashMap<String, gio::AppInfo>>,
-    state: &Rc<UiState>,
-) -> gtk::Button {
-    let image = app_icon(entry, icon_theme);
-    image.set_pixel_size(ICON_SIZE);
-
-    let label = gtk::Label::builder()
-        .label(&entry.name)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .max_width_chars(14)
-        .lines(2)
-        .justify(gtk::Justification::Center)
-        .build();
-
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    content.append(&image);
-    content.append(&label);
-
-    let button = gtk::Button::builder()
-        .has_frame(false)
-        .child(&content)
-        .tooltip_text(if entry.comment.is_some() {
-            entry.comment.as_deref().unwrap_or_default()
-        } else {
-            entry.exec.as_str()
-        })
-        .build();
-
-    let entry = entry.clone();
-    let launchers = Rc::clone(launchers);
-    let state = Rc::clone(state);
-    button.connect_clicked(move |_| {
-        launch(&entry, &launchers);
-        // Launching closes the overlay, like Launchpad.
-        if let Some(window) = state.window.borrow().as_ref() {
-            window.set_visible(false);
-        }
-    });
-    button
-}
-
-fn app_icon(entry: &AppEntry, icon_theme: &gtk::IconTheme) -> gtk::Image {
-    match &entry.icon {
-        IconSpec::Named(name) if icon_theme.has_icon(name) => {
-            gtk::Image::from_gicon(&gio::ThemedIcon::new(name.as_str()))
-        }
-        IconSpec::Path(path) if path.exists() => gtk::Image::from_file(path),
-        _ => gtk::Image::from_icon_name("application-x-executable"),
-    }
 }
 
 /// Launch through GIO when possible so `DBusActivatable`, `Terminal=true` and
@@ -422,6 +467,17 @@ fn setup_overlay(window: &gtk::ApplicationWindow) -> OverlayMode {
 fn setup_overlay(window: &gtk::ApplicationWindow) -> OverlayMode {
     window.fullscreen();
     OverlayMode::Fullscreen
+}
+
+/// How the overlay surface was created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(all(feature = "layer-shell", target_os = "linux")),
+    allow(dead_code)
+)]
+enum OverlayMode {
+    LayerShell,
+    Fullscreen,
 }
 
 fn debug(message: &str) {

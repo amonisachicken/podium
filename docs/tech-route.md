@@ -341,10 +341,28 @@ JSON 原子写与 schema 拒绝、`podium scan | head` 不 panic。
 `service` / `quit`、`GtkApplication` 单实例、Escape/失焦/启动应用后自动隐藏、可选的
 `layer-shell` Cargo feature。
 
+**M2 已完成（2026-12-04）**：自绘分页网格 `PodiumGrid`（`GtkWidget` + `snapshot()` + 缓存的
+`GskRenderNode`）、弹簧翻页、页指示点、鼠标悬停/键盘选中高亮、方向键/PageUp/Down/Enter、
+实时搜索过滤（文件夹内容展平并按分数排序）、启动时 reconcile 后落盘。渲染验证走
+`PODIUM_SCREENSHOT` 内部截图（本机 Gala 不支持 layer-shell，overlay 走全屏兜底）。
+
+实现踩到的坑（都已修）：
+
+- `gtk_icon_theme_lookup_icon` 传 fallback 列表时，若 fallback 图标存在于当前主题、而目标图标
+  只存在于继承主题（Papirus），GTK 会优先返回 fallback——变成"所有图标都是齿轮"。改为
+  `has_icon` 判断 + 不传 fallbacks。
+- GTK4 的 `GtkSnapshot::append_cairo` 节点在本机渲染器上不出现，圆点/高亮改用
+  `gsk::PathBuilder` + `append_fill` / `append_stroke`。
+- `GtkSearchEntry`/`GtkEntry` 的白色底由内部 `text` 节点（及 elementary 主题的图标底）绘制，
+  且 `rgba(0,0,0,0)` 会被主题的 baseline 盖住；只能用不透明色覆盖，并把搜索框换成无边框
+  `GtkEntry`。搜索框的焦点描边与图标仍是主题行为，M4 换成自绘。
+
 **未实现（按下一步顺序）**：
 
-1. GlobalShortcuts portal 自动注册（当前用合成器 keybind 调 `podium toggle`，见 docs/hotkey.md）
-2. 自绘分页网格（`GtkWidget` + Gsk snapshot + 弹簧/回弹物理）
+1. 文件夹展开层、拖拽排序、拖拽建文件夹（含 `PodiumGrid` 的拖拽状态机）
+2. 壁纸背景 + 模糊、文件夹背景快照（`gsk_renderer_render_texture`）
+3. GlobalShortcuts portal 自动注册（当前用合成器 keybind 调 `podium toggle`，见 docs/hotkey.md）
+4. 图标缓存落盘、pinyin 搜索、打包
 3. 文件夹、拖拽排序、图标纹理缓存
 4. 壁纸模糊与文件夹背景快照（`gsk_renderer_render_texture`）
 5. pinyin 搜索、Flatpak/Snap 实测、打包

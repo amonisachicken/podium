@@ -9,8 +9,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use podium_core::{
-    GridSpec, IconSpec, ScanOptions, ScanSnapshot, Scanner, XdgPaths, layout_path, load_or_default,
-    resolve,
+    GridSpec, IconSpec, Layout, ScanOptions, ScanSnapshot, Scanner, XdgPaths, layout_path,
+    load_or_default, resolve, save,
 };
 use podium_platform::SessionInfo;
 use podium_ui::UiCommand;
@@ -98,17 +98,32 @@ fn run_gui(command: UiCommand) -> Result<ExitCode> {
 
     // A quit request is forwarded to the running instance; it does not need a
     // fresh scan in this process.
-    let entries = if command == UiCommand::Quit {
-        Vec::new()
+    let (layout, snapshot) = if command == UiCommand::Quit {
+        (Layout::default(), ScanSnapshot::empty())
     } else {
+        let xdg = XdgPaths::from_env();
+        let path = layout_path(&xdg);
+        let (mut layout, error) = load_or_default(&path);
+        if let Some(error) = error {
+            eprintln!("podium: warning: {error}");
+        }
+
         let snapshot = Scanner::new(scan_options(Vec::new())).scan();
         if snapshot.is_empty() {
             eprintln!("podium: warning: no applications found");
         }
-        snapshot.entries
+
+        let report = layout.reconcile(&snapshot);
+        if !report.added.is_empty()
+            && let Err(error) = save(&path, &layout)
+        {
+            eprintln!("podium: failed to save layout: {error}");
+        }
+
+        (layout, snapshot)
     };
 
-    let code = podium_ui::run(entries, command);
+    let code = podium_ui::run(layout, snapshot, command);
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }
 
