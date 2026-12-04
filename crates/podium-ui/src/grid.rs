@@ -45,9 +45,13 @@ const DRAG_EDGE_FLIP_INTERVAL: Duration = Duration::from_millis(800);
 const PAGE_SCROLL_CONVERGENCE: f64 = 0.18;
 const PAGE_SCROLL_SNAP_PX: f64 = 0.5;
 
-/// The drop zone around an icon centre that merges instead of reordering,
-/// as a multiple of the icon size (LaunchNext's folderDropZoneScale default).
-const MERGE_ZONE_SCALE: f64 = 1.6;
+/// Dragging onto the icon itself always means "make a folder"; a small margin
+/// around the icon image makes the target easier to hit.
+const MERGE_ZONE_PADDING: f64 = 4.0;
+
+/// An insertion preview only appears after the pointer has rested on the same
+/// slot boundary for this long. Merge previews are immediate.
+const DRAG_INSERT_DELAY: Duration = Duration::from_millis(150);
 
 // Geometry copied from LaunchNext's grid: 72 pt icons, 11 pt labels with an
 // 8 pt line box, 6 pt between icon and label, 20/14 cell spacing.
@@ -219,6 +223,36 @@ pub fn slot_at_clamped(metrics: &Metrics, spec: GridSpec, x: f64, y: f64) -> Opt
     Some(row * spec.columns as usize + column)
 }
 
+/// Insertion position in the reduced list (dragged item removed), or `None`
+/// when the pointer is over the dragged item itself.
+fn insertion_index(
+    metrics: &Metrics,
+    spec: GridSpec,
+    hover_index: usize,
+    page_start: usize,
+    from: usize,
+    pointer_x: f64,
+    item_count: usize,
+) -> Option<usize> {
+    if hover_index == from {
+        return None;
+    }
+    let offset = hover_index.checked_sub(page_start)?;
+    let rect = cell_rect(metrics, spec, offset);
+    // Left half of an icon inserts before it, right half after it.
+    let after = pointer_x > rect.x + rect.w / 2.0;
+    let boundary = if after { hover_index + 1 } else { hover_index };
+    let mut target = if from < boundary {
+        boundary - 1
+    } else {
+        boundary
+    };
+    if item_count > 0 {
+        target = target.min(item_count - 1);
+    }
+    (target != from).then_some(target)
+}
+
 /// Whether the pointer is inside the icon's merge zone for a page-local index.
 pub fn point_in_merge_zone(
     metrics: &Metrics,
@@ -229,11 +263,13 @@ pub fn point_in_merge_zone(
     let rect = cell_rect(metrics, spec, index_in_page);
     let content_height = metrics.icon + LABEL_SPACING + LABEL_HEIGHT;
     let icon_y = rect.y + (rect.h - content_height) / 2.0;
-    let center_x = rect.x + rect.w / 2.0;
-    let center_y = icon_y + metrics.icon / 2.0;
-    let half = metrics.icon * MERGE_ZONE_SCALE / 2.0;
-
-    (point.0 - center_x).abs() <= half && (point.1 - center_y).abs() <= half
+    let icon = Rect {
+        x: rect.x + (rect.w - metrics.icon) / 2.0 - MERGE_ZONE_PADDING,
+        y: icon_y - MERGE_ZONE_PADDING,
+        w: metrics.icon + 2.0 * MERGE_ZONE_PADDING,
+        h: metrics.icon + 2.0 * MERGE_ZONE_PADDING,
+    };
+    icon.contains(point.0, point.1)
 }
 
 fn panel_rect(width: f64, height: f64) -> Rect {
@@ -312,6 +348,7 @@ struct Drag {
     current: (f64, f64),
     target: Option<usize>,
     merge: Option<usize>,
+    pending: Option<usize>,
     flip_side: Option<i32>,
     flip_since: Option<Instant>,
 }
@@ -333,6 +370,7 @@ struct State {
     following: bool,
     follow_start_page: usize,
     scroll_velocity: f64,
+    drag_generation: u64,
     selected: Option<usize>,
     hovered: Option<usize>,
     mode: GridMode,
@@ -370,6 +408,7 @@ impl Default for State {
             following: false,
             follow_start_page: 0,
             scroll_velocity: 0.0,
+            drag_generation: 0,
             selected: None,
             hovered: None,
             mode: GridMode::Main,
@@ -1289,14 +1328,16 @@ impl PodiumGrid {
         };
 
         state.suppress_click = true;
+        state.drag_generation = state.drag_generation.wrapping_add(1);
         state.drag = Some(Drag {
             mode,
             index,
             item,
             start: (x, y),
             current: (x, y),
-            target: Some(index),
+            target: None,
             merge: None,
+            pending: None,
             flip_side: None,
             flip_since: None,
         });
@@ -1322,6 +1363,7 @@ impl PodiumGrid {
             let mut state = self.imp().state.borrow_mut();
             state.suppress_click = true;
             state.last_drag_end = Some(Instant::now());
+            state.drag_generation = state.drag_generation.wrapping_add(1);
         }
         let callback = self.imp().state.borrow().on_change.clone();
         let Some(callback) = callback else {
@@ -1406,6 +1448,7 @@ impl PodiumGrid {
         let per_page = state.per_page();
         let page_start = page * per_page;
         let page_end = (page_start + per_page).min(state.visible.len());
+        let item_count = state.visible.len();
         let grid_right = metrics.origin_x
             + f64::from(state.spec.columns) * (metrics.cell_w + metrics.gap_x)
             - metrics.gap_x;
@@ -1423,9 +1466,10 @@ impl PodiumGrid {
         };
 
         let dragged_is_app = matches!(drag.item, ResolvedItem::App(_));
-        // Merging is decided by geometry, not by a dwell timer: inside the icon
-        // centre the target is not pushed away (no reorder preview), so it
-        // cannot dodge out from under the pointer while the user aims at it.
+        // On macOS an icon dropped on another icon only ever makes a folder;
+        // reordering happens between icons. The merge zone is therefore the
+        // icon image (plus a small margin), not the whole cell, and the merge
+        // preview never reorders, so the target cannot dodge the pointer.
         let merge = hover_index
             .filter(|index| *index != drag.index)
             .filter(|index| {
@@ -1439,14 +1483,49 @@ impl PodiumGrid {
                     && point_in_merge_zone(&metrics, state.spec, *index - page_start, drag.current)
             });
 
-        drag.merge = merge;
-        // While a merge is previewed the grid keeps its order; otherwise the
-        // hovered slot is the insertion target (reorder preview).
-        drag.target = if merge.is_some() {
+        let candidate = if merge.is_some() {
             None
         } else {
-            hover_index.filter(|index| *index != drag.index)
+            hover_index.and_then(|index| {
+                insertion_index(
+                    &metrics,
+                    state.spec,
+                    index,
+                    page_start,
+                    drag.index,
+                    drag.current.0,
+                    item_count,
+                )
+            })
         };
+
+        let mut schedule = None;
+        if merge.is_some() {
+            drag.merge = merge;
+            drag.target = None;
+            drag.pending = None;
+            state.drag_generation = state.drag_generation.wrapping_add(1);
+        } else {
+            drag.merge = None;
+            match candidate {
+                None => {
+                    if drag.target.is_some() || drag.pending.is_some() {
+                        drag.target = None;
+                        drag.pending = None;
+                        state.drag_generation = state.drag_generation.wrapping_add(1);
+                    }
+                }
+                Some(candidate) => {
+                    if drag.target == Some(candidate) {
+                        drag.pending = None;
+                    } else if drag.pending != Some(candidate) {
+                        drag.pending = Some(candidate);
+                        state.drag_generation = state.drag_generation.wrapping_add(1);
+                        schedule = Some(state.drag_generation);
+                    }
+                }
+            }
+        }
 
         // Holding the pointer at the window edge flips one page every
         // DRAG_EDGE_FLIP_INTERVAL, like LaunchNext's auto page flip.
@@ -1462,6 +1541,7 @@ impl PodiumGrid {
             drag.flip_since = side.map(|_| Instant::now());
         }
 
+        let mut flipped = false;
         let flip_due = drag
             .flip_since
             .is_some_and(|since| since.elapsed() >= DRAG_EDGE_FLIP_INTERVAL);
@@ -1473,21 +1553,52 @@ impl PodiumGrid {
                 state.page = next;
                 drag.flip_since = Some(Instant::now());
                 drag.merge = None;
+                drag.pending = None;
 
                 let start = next * per_page;
-                let end = (start + per_page).min(state.visible.len());
+                let end = (start + per_page).min(item_count);
                 drag.target = if direction > 0 {
                     end.checked_sub(1)
                 } else {
                     Some(start)
                 }
-                .filter(|index| *index != drag.index && *index < state.visible.len());
-
-                drop(state);
-                self.ensure_tick();
-                self.queue_draw();
+                .filter(|index| *index != drag.index && *index < item_count);
+                state.drag_generation = state.drag_generation.wrapping_add(1);
+                flipped = true;
+                schedule = None;
             }
         }
+
+        drop(state);
+
+        if let Some(generation) = schedule {
+            self.schedule_drag_insertion(generation);
+        }
+        if flipped {
+            self.ensure_tick();
+            self.queue_draw();
+        }
+    }
+
+    fn schedule_drag_insertion(&self, generation: u64) {
+        let grid = self.clone();
+        glib::timeout_add_local_once(DRAG_INSERT_DELAY, move || {
+            let mut state = grid.imp().state.borrow_mut();
+            if state.drag_generation != generation {
+                return;
+            }
+            let Some(drag) = state.drag.as_mut() else {
+                return;
+            };
+            if drag.merge.is_some() {
+                return;
+            }
+            if let Some(pending) = drag.pending.take() {
+                drag.target = Some(pending);
+            }
+            drop(state);
+            grid.queue_draw();
+        });
     }
 
     fn update_folder_drag_target(&self, drag: &mut Drag) {
@@ -2234,7 +2345,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_zone_is_the_icon_centre() {
+    fn merge_zone_is_the_icon_image() {
         let spec = GridSpec::new(7, 5);
         let metrics = metrics(1904.0, 962.0, spec);
         let rect = cell_rect(&metrics, spec, 3);
@@ -2243,13 +2354,47 @@ mod tests {
         let center = (rect.x + rect.w / 2.0, icon_y + metrics.icon / 2.0);
 
         assert!(point_in_merge_zone(&metrics, spec, 3, center));
-        // The corner of the cell is an insertion target, not a merge target.
+        // The label below the icon and the cell corner are insertion targets.
+        assert!(!point_in_merge_zone(
+            &metrics,
+            spec,
+            3,
+            (center.0, icon_y + metrics.icon + LABEL_SPACING + 6.0)
+        ));
         assert!(!point_in_merge_zone(
             &metrics,
             spec,
             3,
             (rect.x + 2.0, rect.y + 2.0)
         ));
+    }
+
+    #[test]
+    fn insertion_index_picks_the_side_of_the_icon() {
+        let spec = GridSpec::new(7, 5);
+        let metrics = metrics(1904.0, 962.0, spec);
+        let cell = |index| cell_rect(&metrics, spec, index);
+        let left = |index: usize| cell(index).x + 4.0;
+        let right = |index: usize| cell(index).x + cell(index).w - 4.0;
+
+        // Dragging A (0) onto B (1): left half is a no-op, right half is after B.
+        assert_eq!(insertion_index(&metrics, spec, 1, 0, 0, left(1), 3), None);
+        assert_eq!(
+            insertion_index(&metrics, spec, 1, 0, 0, right(1), 3),
+            Some(1)
+        );
+        // Dragging C (2) to the left of A (0).
+        assert_eq!(
+            insertion_index(&metrics, spec, 0, 0, 2, left(0), 3),
+            Some(0)
+        );
+        // Hovering the dragged icon itself is never an insertion.
+        assert_eq!(insertion_index(&metrics, spec, 2, 0, 2, left(2), 3), None);
+        // Dragging A past C to the end.
+        assert_eq!(
+            insertion_index(&metrics, spec, 2, 0, 0, right(2), 3),
+            Some(2)
+        );
     }
 
     #[test]
