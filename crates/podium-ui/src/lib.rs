@@ -2,7 +2,7 @@
 //!
 //! The window is an on-demand overlay, not a regular application window:
 //!
-//! * the process stays alive while hidden, so a second `podium` invocation only
+//! * the process stays alive while hidden, so a second `podium-launcher` invocation only
 //!   toggles the existing window through `GApplication` activation;
 //! * on compositors that implement `zwlr_layer_shell_v1` the window is anchored
 //!   to every edge on the overlay layer with exclusive keyboard focus;

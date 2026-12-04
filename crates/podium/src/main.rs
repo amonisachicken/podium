@@ -1,4 +1,4 @@
-//! `podium` command line entry point.
+//! `podium-launcher` command line entry point.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -18,7 +18,7 @@ use podium_ui::UiCommand;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "podium",
+    name = "podium-launcher",
     version,
     about = "A macOS Launchpad style application launcher for Wayland",
     long_about = None

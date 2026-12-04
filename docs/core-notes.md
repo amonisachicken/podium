@@ -47,7 +47,7 @@ XDG roots ──walkdir──▶ .desktop 文件
 | `TryExec` 不存在/不可执行 | 排除 | 装了 desktop 文件但没装程序（残留包） |
 | 没有 `Exec` 且非 `DBusActivatable` | 排除 | 无法启动 |
 
-每条排除都会计入对应 root 的 `excluded` 统计，`podium scan -v` / `podium doctor`
+每条排除都会计入对应 root 的 `excluded` 统计，`podium-launcher scan -v` / `podium-launcher doctor`
 会打印出来，这样「为什么某个应用不见了」有据可查。
 
 ## desktop-id 与优先级

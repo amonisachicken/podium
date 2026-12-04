@@ -1,6 +1,6 @@
 # 全局唤起（hotkey）
 
-podium 自己**不抓键盘**：由合成器或桌面把快捷键映射到 `podium toggle`。这不是偷懒，是 Wayland 的现实：
+podium 自己**不抓键盘**：由合成器或桌面把快捷键映射到 `podium-launcher toggle`。这不是偷懒，是 Wayland 的现实：
 
 - 没有跨合成器的全局热键协议；
 - `org.freedesktop.portal.GlobalShortcuts` 在 GNOME 48+、KDE 6+ 可用，但在 niri / Hyprland / sway 上通常仍要求用户在合成器配置里确认一次；
@@ -12,14 +12,14 @@ podium 自己**不抓键盘**：由合成器或桌面把快捷键映射到 `podi
 
 | 命令 | 行为 |
 |---|---|
-| `podium service` | 预加载：创建窗口但不显示，进程常驻。放进登录自启动，第一次按快捷键就没有冷启动延迟 |
-| `podium toggle` | 显示 / 隐藏（转发给已运行的实例；没有实例时会自己启动） |
-| `podium quit` | 让运行中的实例退出 |
+| `podium-launcher service` | 预加载：创建窗口但不显示，进程常驻。放进登录自启动，第一次按快捷键就没有冷启动延迟 |
+| `podium-launcher toggle` | 显示 / 隐藏（转发给已运行的实例；没有实例时会自己启动） |
+| `podium-launcher quit` | 让运行中的实例退出 |
 
 单实例由 `GtkApplication`（D-Bus 名 `dev.podium.Podium`）保证，不需要 pid 文件或锁。
 
 > 如果按 [install.md](install.md) 做用户级安装，`~/.local/bin` 可能不在 `PATH` 里；自定义快捷键的
-> 命令请写绝对路径，例如 `/home/你的用户名/.local/bin/podium toggle`。
+> 命令请写绝对路径，例如 `/home/你的用户名/.local/bin/podium-launcher toggle`。
 
 ## 绑定示例
 
@@ -34,22 +34,22 @@ binds {
 ### Hyprland（`~/.config/hypr/hyprland.conf`）
 
 ```ini
-bind = SUPER, Space, exec, podium toggle
+bind = SUPER, Space, exec, podium-launcher toggle
 ```
 
 ### Sway / labwc / river（`~/.config/sway/config`）
 
 ```
-bindsym $mod+space exec podium toggle
+bindsym $mod+space exec podium-launcher toggle
 ```
 
 ### KDE Plasma
 
-系统设置 → 快捷键 → 添加命令 → 命令填 `podium toggle`，绑定任意键。
+系统设置 → 快捷键 → 添加命令 → 命令填 `podium-launcher toggle`，绑定任意键。
 
 ### GNOME / Pantheon / 其他 GNOME 系
 
-设置 → 键盘 → 自定义快捷键 → 命令填 `podium toggle`。
+设置 → 键盘 → 自定义快捷键 → 命令填 `podium-launcher toggle`。
 
 > GNOME 没有 layer-shell，podium 会退化成全屏窗口（见下文）。
 
@@ -58,14 +58,14 @@ bindsym $mod+space exec podium toggle
 冷启动（扫描 + 创建窗口）大约几百毫秒；想做到「按下即出」，让 podium 常驻：
 
 ```ini
-# ~/.config/systemd/user/podium.service
+# ~/.config/systemd/user/podium-launcher.service
 [Unit]
 Description=podium launcher
 PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-ExecStart=/usr/bin/podium service
+ExecStart=/usr/bin/podium-launcher service
 Restart=on-failure
 
 [Install]
@@ -74,22 +74,22 @@ WantedBy=graphical-session.target
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now podium.service
+systemctl --user enable --now podium-launcher.service
 ```
 
 或者直接写进合成器的 autostart：
 
 ```sh
-podium service &
+podium-launcher service &
 ```
 
 ## 验证
 
 ```sh
-PODIUM_DEBUG=1 podium service &   # 后台
-PODIUM_DEBUG=1 podium toggle      # 显示
-podium toggle                     # 隐藏
-podium quit                       # 退出
+PODIUM_DEBUG=1 podium-launcher service &   # 后台
+PODIUM_DEBUG=1 podium-launcher toggle      # 显示
+podium-launcher toggle                     # 隐藏
+podium-launcher quit                       # 退出
 ```
 
 `PODIUM_DEBUG=1` 会把 overlay 模式（`LayerShell` / `Fullscreen`）和显隐事件打到 stderr。

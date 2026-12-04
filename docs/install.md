@@ -1,77 +1,61 @@
-# 安装到本机（用户级）
+# 安装 Podium
 
-本机采用**用户级安装**，不需要 root：二进制放在 `~/.local/bin`，桌面项、图标和自启动项都放在
-XDG 用户目录里。
-
-## 文件布局
-
-| 用途 | 路径 |
-|---|---|
-| 可执行文件 | `~/.local/bin/podium` |
-| 桌面项（应用菜单/启动器） | `~/.local/share/applications/dev.podium.Podium.desktop` |
-| 图标 | `~/.local/share/icons/hicolor/{32x32,64x64,128x128,256x256,512x512}/apps/dev.podium.Podium.png`、`scalable/apps/dev.podium.Podium.svg` |
-| 登录自启动 | `~/.config/autostart/dev.podium.Podium.desktop`（执行 `podium service`，静默预加载） |
-| 配置/布局 | `~/.config/podium/settings.toml`、`layout.json` |
-
-## 重新安装 / 升级
+## 一键安装（推荐，无需 sudo）
 
 ```sh
-cd ~/deve/podium
-cargo build --release -p podium --features layer-shell
-install -m 755 target/release/podium ~/.local/bin/podium
-
-# 图标（版本更新后重跑）
-for size in 32 64 128 256 512; do
-  cp assets/podium-$size.png ~/.local/share/icons/hicolor/${size}x${size}/apps/dev.podium.Podium.png
-done
-cp assets/podium.svg ~/.local/share/icons/hicolor/scalable/apps/dev.podium.Podium.svg
-gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor || true
-update-desktop-database ~/.local/share/applications 2>/dev/null || true
+curl -fsSL https://raw.githubusercontent.com/amonisachicken/podium/main/install.sh | sh
 ```
 
-`--features layer-shell` 在支持的合成器（niri/sway/Hyprland 等）上使用 overlay 层；在不支持
-layer-shell 的会话（本机 Pantheon）会自动退化为全屏窗口。
+脚本会从最新的 GitHub Release 下载压缩包，校验 SHA-256，然后安装到当前用户：
+
+| 内容 | 路径 |
+|---|---|
+| 可执行文件 | `~/.local/bin/podium-launcher` |
+| 应用菜单项 | `~/.local/share/applications/dev.podium.Podium.desktop` |
+| 图标 | `~/.local/share/icons/hicolor/*/apps/dev.podium.Podium.*` |
+| AppStream 元数据 | `~/.local/share/metainfo/dev.podium.Podium.metainfo.xml` |
+| 登录自启动 | `~/.config/autostart/dev.podium.Podium.desktop`（预加载 `podium-launcher service`） |
+
+可选参数：
+
+```sh
+# 不安装登录自启动
+curl -fsSL https://raw.githubusercontent.com/amonisachicken/podium/main/install.sh | sh -s -- --no-autostart
+
+# 卸载
+curl -fsSL https://raw.githubusercontent.com/amonisachicken/podium/main/install.sh | sh -s -- --uninstall
+```
+
+预编译版本要求 GTK 4.14+，为了让更多发行版能直接运行，**没有编译可选的 layer-shell 特性**：
+在 niri/sway/Hyprland 等支持 layer-shell 的合成器上会退回全屏窗口。想要 overlay 层，请从源码构建：
+
+```sh
+git clone https://github.com/amonisachicken/podium
+cd podium
+cargo build --release --features layer-shell
+install -m 755 target/release/podium-launcher ~/.local/bin/podium-launcher
+```
 
 ## 使用
 
-- **应用菜单**：搜索 “Podium” 或「启动台」，点击图标即可显示（`podium toggle`）。
-- **命令行**：`~/.local/bin/podium toggle`（本机 `~/.local/bin` 不在 PATH 中，所以用绝对路径，
-  或自行把它加入 PATH）。
-- **全局快捷键**：系统设置 → 键盘 → 自定义快捷键 → 命令填
-  `/home/amon/.local/bin/podium toggle`，绑定例如 `Super+Space`。
-  （podium 不抓键盘，快捷键完全交给桌面环境，详见 `docs/hotkey.md`。）
-- **登录自启动**：已安装 `~/.config/autostart/dev.podium.Podium.desktop`，登录时执行
-  `podium service` 预加载，第一次按快捷键无冷启动延迟。不需要的话直接删除该文件即可。
+- 应用菜单里搜索 “Podium” 或「启动台」；
+- 命令行：`~/.local/bin/podium-launcher toggle`（`~/.local/bin` 不在 PATH 时可写绝对路径）；
+- 全局快捷键：系统设置 → 键盘 → 自定义快捷键，命令填
+  `/home/你的用户名/.local/bin/podium-launcher toggle`，例如绑定 `Super+Space`；
+- 登录自启动已默认安装；不需要时删除 `~/.config/autostart/dev.podium.Podium.desktop`。
 
 ## 验证
 
 ```sh
-~/.local/bin/podium doctor
+~/.local/bin/podium-launcher doctor
 desktop-file-validate ~/.local/share/applications/dev.podium.Podium.desktop
-~/.local/bin/podium service &      # 预加载
-~/.local/bin/podium toggle         # 显示
-~/.local/bin/podium quit           # 退出
 ```
 
-图标查找可用：
+## 升级
 
-```sh
-python3 - <<'EOF'
-import gi; gi.require_version("Gtk","4.0")
-from gi.repository import Gtk, Gdk
-Gtk.init()
-print(Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).has_icon("dev.podium.Podium"))
-EOF
-```
+重新执行一键安装即可；脚本会先让旧实例退出，再替换二进制。
 
-## 卸载
+## 历史说明
 
-```sh
-rm -f ~/.local/bin/podium
-rm -f ~/.local/share/applications/dev.podium.Podium.desktop
-rm -f ~/.config/autostart/dev.podium.Podium.desktop
-rm -f ~/.local/share/icons/hicolor/*/apps/dev.podium.Podium.*
-gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor || true
-# 可选：删掉配置与布局
-# rm -rf ~/.config/podium
-```
+旧版本的用户级安装使用 `~/.local/bin/podium`。如果仍保留该文件，可以删除它，并把快捷键命令改为
+`~/.local/bin/podium-launcher`。

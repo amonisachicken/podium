@@ -59,7 +59,7 @@
 由此推出三条硬约束：
 
 1. **背景不能靠截屏**。不要做「截当前桌面 → 模糊」。改为「读壁纸文件 → 自己模糊 → 全屏铺底」。macOS 的观感本来就是「壁纸 + 强模糊 + 压暗」，这条降级几乎无损，而且顺带解决了多屏壁纸/动态壁纸（`org.gnome.desktop.background` / Plasma `~/.config/plasma-org.kde.plasma.desktop-appletsrc` / `swww`·`hyprpaper` 的缓存目录；再兜底是用户手动选图）。
-2. **热键必须有三层兜底**：portal → 合成器 keybind 调 `podium toggle` → 托盘/菜单点开。wlroots 用户已经习惯在 `binds` 里写一行，给他们现成片段即可。
+2. **热键必须有三层兜底**：portal → 合成器 keybind 调 `podium-launcher toggle` → 托盘/菜单点开。wlroots 用户已经习惯在 `binds` 里写一行，给他们现成片段即可。
 3. **GNOME 是一等公民但不是「完整体验」**：全屏 toplevel 可以做到视觉正确，但没有 layer-shell 的「浮在所有窗口之上、不占工作区」语义。可选方案是附带一个极薄的 GNOME Shell 扩展（仅做热键 + 唤起），把扩展做成可选安装项，不做硬依赖。
 
 > 本机是 niri（Wayland + layer-shell），可以先把 niri/sway/Hyprland 跑通，再补 KDE，最后处理 GNOME。
@@ -106,7 +106,7 @@ Quickshell（v0.3.2，**LGPL-3.0**，Qt6/QML）确实是这个项目最「顺手
 **如果仍然想用 Quickshell**，把风险控制在这三条上：
 
 1. **逻辑外置**：`podium-core` 仍然是独立的 Rust daemon/CLI，拥有 layout、索引、搜索、持久化；QML 只做渲染 + 交互 + 乐观更新，动作通过本地 socket 提交。这样将来换壳（GTK/Qt/iced）时业务不用重写。
-2. **锁定版本**：pin 住 quickshell 版本与 Qt 版本，别把热重载当发布路径；用 `quickshell ipc -p <config> call podium toggle` 做唤起。
+2. **锁定版本**：pin 住 quickshell 版本与 Qt 版本，别把热重载当发布路径；用 `quickshell ipc -p <config> call podium-launcher toggle` 做唤起。
 3. **先做 2 天 spike**：7×5 网格 + 翻页 + 文件夹模糊 + 200 图标，量 fps / 内存 / 首次显示延迟；同时用 GTK 做同样的 spike。用数字而不是感觉来选。
 
 ---
@@ -260,8 +260,8 @@ if gtk4_layer_shell::is_supported() {
 }
 ```
 
-- 热键优先级：`ashpd` GlobalShortcuts portal → `XGrabKey`（X11，用 `global-hotkey` crate）→ 提示用户把 `podium toggle` 绑到合成器（附 niri/sway/Hyprland/KDE/GNOME 片段）。
-- 单实例：`GtkApplication` + `HANDLES_COMMAND_LINE`，命令行 `podium toggle` 通过 `g_application_activate` 或 D-Bus 通知已存在实例，保证「再按一次热键 = 关闭」。
+- 热键优先级：`ashpd` GlobalShortcuts portal → `XGrabKey`（X11，用 `global-hotkey` crate）→ 提示用户把 `podium-launcher toggle` 绑到合成器（附 niri/sway/Hyprland/KDE/GNOME 片段）。
+- 单实例：`GtkApplication` + `HANDLES_COMMAND_LINE`，命令行 `podium-launcher toggle` 通过 `g_application_activate` 或 D-Bus 通知已存在实例，保证「再按一次热键 = 关闭」。
 - 关闭时机：`Esc`、焦点丢失（`notify::is-active` 为 false 延时 80ms 关闭）、点击空白处。
 
 ### 5.8 多显示器与缩放
@@ -338,9 +338,9 @@ crates/
 
 **已验证的行为**：desktop-id 多根优先级、子目录 id（`kde4/kate.desktop` → `kde4-kate.desktop`）、
 符号链接跟随、`TryExec`/`Hidden`/`NoDisplay`/`Type` 过滤、布局 reconcile 不丢缺失应用、
-JSON 原子写与 schema 拒绝、`podium scan | head` 不 panic。
+JSON 原子写与 schema 拒绝、`podium-launcher scan | head` 不 panic。
 
-**M1 已完成（2026-12-04）**：覆盖层窗口（layer-shell overlay + 全屏兜底）、`podium toggle` /
+**M1 已完成（2026-12-04）**：覆盖层窗口（layer-shell overlay + 全屏兜底）、`podium-launcher toggle` /
 `service` / `quit`、`GtkApplication` 单实例、Escape/失焦/启动应用后自动隐藏、可选的
 `layer-shell` Cargo feature。
 
@@ -383,7 +383,7 @@ M3 的两个实现细节：
 
 **焦点与自动隐藏（2026-12-04 修正）**：只在 `LayerShell` 模式下启用「失焦即隐藏」；全屏兜底下
 焦点交接不可靠（窗口 map 时会先 active 再立刻失焦，或指针在别的窗口上就被抢走），会导致启动台
-一闪而过。全屏模式改用 Escape / 关闭按钮 / `podium toggle` 隐藏。另外要求焦点至少保持 400ms
+一闪而过。全屏模式改用 Escape / 关闭按钮 / `podium-launcher toggle` 隐藏。另外要求焦点至少保持 400ms
 才允许触发隐藏，避免合成器配图过程中的抖动。
 
 **翻页与跨页拖拽（2026-12-04）**：按 LaunchNext 的交互对齐——
@@ -504,7 +504,7 @@ podium 右键菜单的 "Keep in Dock" 先走 `AddLauncher`（dock 即时加入�
 **设置文件（2026-12-04）**：`~/.config/podium/settings.toml`（`settings.rs`）覆盖所有原先写死的
 常量：滚动灵敏度/翻页阈值、页面收敛、图标滑动与文件夹缩放时长、边缘回弹、拖拽阈值/插入延迟/
 边缘翻页、搜索栏尺寸与圆角、壁纸模糊半径与遮罩。首次运行自动生成默认文件；解析失败回退默认并
-打印错误；数值统一 clamp 到安全范围，避免手滑把启动台弄坏。`podium doctor` 会打印路径和是否存在。
+打印错误；数值统一 clamp 到安全范围，避免手滑把启动台弄坏。`podium-launcher doctor` 会打印路径和是否存在。
 
 **应用右键菜单与搜索右键（2026-12-04）**：主网格和搜索结果的右键都走同一个
 `handle_secondary_click` → `show_app_menu`：Open（走 on_activate，和左键一致）、Show in Files
@@ -532,8 +532,8 @@ dark 样式和文件夹菜单共用 `menu_popover`。
 菜单样式改为**display provider，优先级 USER+100**，直接命中 `popover > contents`，同时去掉箭头，
 深色面板 + 12% 白色细边 + 无阴影。
 
-**运行时应用刷新（2026-12-04）**：`podium service` 常驻时原本只在启动扫描一次，之后用 pacman
-安装的新应用不会出现（即使 `podium toggle` 的新进程会先扫描并写回 layout，常驻实例的内存仍是旧的）。
+**运行时应用刷新（2026-12-04）**：`podium-launcher service` 常驻时原本只在启动扫描一次，之后用 pacman
+安装的新应用不会出现（即使 `podium-launcher toggle` 的新进程会先扫描并写回 layout，常驻实例的内存仍是旧的）。
 现在 `show_window` 前会重新扫描（约 6–7 ms）、`reconcile` 布局并在有新增时保存，然后 `set_items`
 刷新网格；如果快照里出现了启动时没有的 desktop id，会直接跳到该应用所在页，保证新装应用立即可见。
 隐藏窗口时搜索框清空、文件夹立即收起（关闭动画在隐藏后无法继续），保证下次打开从主网格刷新。

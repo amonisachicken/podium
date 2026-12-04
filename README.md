@@ -22,7 +22,7 @@ Podium is a macOS Launchpad-style (pre-Tahoe) application launcher for Wayland d
 - **Wayland session detection** (niri, Hyprland, Sway, KDE, GNOME) and the overlay strategy decision (layer-shell vs fullscreen fallback).
 - **Wallpaper backdrop**: finds the session wallpaper (`PODIUM_WALLPAPER`, then GNOME/Pantheon gsettings, KDE's appletsrc, sway/i3 `bg`), blurs it once into a texture with a `GskBlurNode` (GPU: Vulkan or NGL) and draws it cover-cropped under a dark scrim, fading in on show. The texture is rebuilt when the wallpaper file or the window size changes. With no wallpaper the launcher keeps its dark backdrop.
 - **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and launching an app hide it; on layer-shell it also hides when it loses focus, while the fullscreen fallback stays open (the focus hand-off is unreliable there).
-- **Single instance**: `podium toggle` toggles the running instance through `GtkApplication` activation, `podium service` preloads the window without showing it, `podium quit` stops it. No pid files.
+- **Single instance**: `podium-launcher toggle` toggles the running instance through `GtkApplication` activation, `podium-launcher service` preloads the window without showing it, `podium-launcher quit` stops it. No pid files.
 - **Custom paged grid**: a `GtkWidget` that paints icons and labels with Gsk render nodes (cached per size), a 7x5 grid from the monitor size, exponential page snapping, page dots, hover and keyboard selection, and a search filter that flattens folders into ranked results. Touchpad scrolling follows the fingers so the transition between pages is visible, then snaps at 15% of a page (or on a flick); a mouse wheel is one notch per page. Swiping past the first or last page gives a small resisted overshoot (the wheel nudges the edge and bounces back), so the ends feel like they cannot move further. Page changes ease out with LaunchNext's exponential decay (14% per 60 Hz frame, ~0.9 s from half a page), and the page dots below the grid are clickable for jumping straight to a page. While dragging, holding the pointer at the window edge for 0.8 s flips a page so an icon can be moved across pages.
 - **Application menu**: right-clicking an application (also in search results) offers **Open**, **Show in Files**, **Copy Launch Command**, and **Keep in Dock** when the Pantheon dock is available. Folder menus offer open, rename and dissolve.
 - **Localization**: the UI follows the session locale and ships English and Simplified Chinese; override it with `PODIUM_LANG=en` or `PODIUM_LANG=zh`.
@@ -51,25 +51,37 @@ sudo pacman -S gtk4-layer-shell
 cargo build --release -p podium --features layer-shell
 ```
 
+The binary is `target/release/podium-launcher`.
+
 See [docs/hotkey.md](docs/hotkey.md) for binding a key and for autostart.
 
 ## Install
 
-This checkout is installed user-locally on this machine:
+One command, user-local, no sudo:
 
-- `~/.local/bin/podium` (the binary; `~/.local/bin` is not in this shell's `PATH`)
-- `~/.local/share/applications/dev.podium.Podium.desktop` (a "podium" entry in the application menu)
-- hicolor icons under `~/.local/share/icons/hicolor/`
-- `~/.config/autostart/dev.podium.Podium.desktop` (preloads `podium service` at login)
+```sh
+curl -fsSL https://raw.githubusercontent.com/amonisachicken/podium/main/install.sh | sh
+```
 
-For the layout, upgrade commands, hotkey setup, verification and removal, see
+It installs `~/.local/bin/podium-launcher`, an application-menu entry, icons and an autostart
+preload. Pass `--no-autostart` to skip the preload, or `--uninstall` to remove it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/amonisachicken/podium/main/install.sh | sh -s -- --uninstall
+```
+
+The prebuilt release targets GTK 4.14+ and is built **without** the optional `layer-shell` feature
+(portable across distributions), so it falls back to a fullscreen window. Build with
+`--features layer-shell` for the overlay layer on niri/sway/Hyprland.
+
+For the installed file layout, source build, hotkey setup, verification and removal, see
 [docs/install.md](docs/install.md).
 
 ## Configuration
 
 Settings live in `$XDG_CONFIG_HOME/podium/settings.toml` (usually `~/.config/podium/settings.toml`).
 The file is created with the defaults on first run; every key is optional and out-of-range values are
-clamped. Restart the launcher (`podium quit`, then start it again) after editing. `podium doctor`
+clamped. Restart the launcher (`podium-launcher quit`, then start it again) after editing. `podium-launcher doctor`
 prints the path.
 
 ```toml
@@ -131,7 +143,7 @@ cargo run -p podium -- layout
 ```
 
 > The launcher is a daemon: hiding the overlay (Escape, focus loss) keeps the
-> process alive so the next toggle is instant. Run `podium quit` or press
+> process alive so the next toggle is instant. Run `podium-launcher quit` or press
 > `Ctrl+C` to stop a `cargo run` session.
 >
 > If a `podium` instance is already running, `cargo run` toggles that instance
@@ -177,7 +189,7 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 
 ## Roadmap
 
-1. ~~Layer-shell overlay + `podium toggle` + single instance~~ (done; `GlobalShortcuts` portal registration still pending, compositor keybinds work today).
+1. ~~Layer-shell overlay + `podium-launcher toggle` + single instance~~ (done; `GlobalShortcuts` portal registration still pending, compositor keybinds work today).
 2. ~~Custom paged grid widget (Gsk render nodes, spring page snapping, search)~~ (done).
 3. ~~Folders and drag & drop~~ (done, including rename/delete, in-folder reordering, dragging out and cross-page drag in the main grid).
 4. ~~Wallpaper blur + folder glass backdrop~~ (done: GPU `GskBlurNode` for the wallpaper, the same texture behind a rounded clip for the folder panel).

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.podium.Podium</id>
+  <name>Podium</name>
+  <summary>Launchpad-style application launcher for Wayland</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+
+  <description>
+    <p>
+      Podium is a macOS Launchpad-style application launcher for Wayland desktops.
+      It scans the applications installed on the system and presents them in a
+      paginated, blurred-wallpaper grid with folders, drag and drop, search with
+      pinyin support, and inline folder renaming.
+    </p>
+    <p>It is a single-instance GTK4 application and does not grab the keyboard: bind a key to
+      <code>podium-launcher toggle</code> in your compositor or desktop environment.</p>
+    <ul>
+      <li>Paginated icon grid with folders and drag and drop</li>
+      <li>Search by name, pinyin or pinyin initials</li>
+      <li>Fuzzy search results and application context menus</li>
+      <li>Layer-shell overlay where the compositor supports it, fullscreen fallback otherwise</li>
+      <li>English and Simplified Chinese interface</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">dev.podium.Podium.desktop</launchable>
+  <provides>
+    <binary>podium-launcher</binary>
+  </provides>
+
+  <url type="homepage">https://github.com/amonisachicken/podium</url>
+  <url type="bugtracker">https://github.com/amonisachicken/podium/issues</url>
+
+  <developer id="dev.podium">
+    <name>amonisachicken</name>
+  </developer>
+
+  <content_rating type="oars-1.1"/>
+
+  <categories>
+    <category>Utility</category>
+  </categories>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>The application grid</caption>
+      <image type="source">https://raw.githubusercontent.com/amonisachicken/podium/main/docs/screenshot.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>An open folder</caption>
+      <image type="source">https://raw.githubusercontent.com/amonisachicken/podium/main/docs/screenshot-folder.png</image>
+    </screenshot>
+  </screenshots>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-04">
+      <description>
+        <p>First public release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

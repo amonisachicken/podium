@@ -1,0 +1,60 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install GTK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev
+
+      - name: Build
+        run: cargo build --release --locked -p podium
+
+      - name: Assemble release archive
+        run: |
+          set -euxo pipefail
+          mkdir -p dist/hicolor
+          strip target/release/podium-launcher
+          install -m 755 target/release/podium-launcher dist/podium-launcher
+          install -m 644 packaging/dev.podium.Podium.desktop dist/dev.podium.Podium.desktop
+          install -m 644 packaging/dev.podium.Podium.metainfo.xml dist/dev.podium.Podium.metainfo.xml
+          install -m 755 install.sh dist/install.sh
+          install -m 644 LICENSE-MIT LICENSE-APACHE README.md dist/
+          for size in 32 64 128 256 512; do
+            install -Dm644 "assets/podium-$size.png" "dist/hicolor/${size}x${size}/apps/dev.podium.Podium.png"
+          done
+          install -Dm644 assets/podium.svg dist/hicolor/scalable/apps/dev.podium.Podium.svg
+          tar -C dist -czf podium-launcher-x86_64-linux.tar.gz .
+          sha256sum podium-launcher-x86_64-linux.tar.gz > podium-launcher-x86_64-linux.tar.gz.sha256
+
+      - name: Verify the archive
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/podium-check
+          tar -xzf podium-launcher-x86_64-linux.tar.gz -C /tmp/podium-check
+          /tmp/podium-check/podium-launcher --help >/dev/null
+          test -f /tmp/podium-check/dev.podium.Podium.metainfo.xml
+
+      - name: Upload release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            podium-launcher-x86_64-linux.tar.gz
+            podium-launcher-x86_64-linux.tar.gz.sha256
+            install.sh
