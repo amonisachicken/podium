@@ -111,6 +111,7 @@ pub enum GridChange {
         from: usize,
         to: Option<usize>,
         at: (f64, f64),
+        start: (f64, f64),
     },
 }
 
@@ -1673,12 +1674,13 @@ impl PodiumGrid {
             from: drag.index,
             to,
             at: pointer,
+            start: drag.start,
         });
         self.queue_draw();
     }
 
     /// Continue a drag that came out of a folder, now in the main grid.
-    pub fn begin_main_drag_at(&self, index: usize, at: (f64, f64)) {
+    pub fn begin_main_drag_at(&self, index: usize, at: (f64, f64), start: (f64, f64)) {
         let mut state = self.imp().state.borrow_mut();
         state.folder_anim = None;
         state.mode = GridMode::Main;
@@ -1707,7 +1709,7 @@ impl PodiumGrid {
             mode: DragMode::Main,
             index,
             item: state.visible[index].clone(),
-            start: at,
+            start,
             current: at,
             target: None,
             merge: None,
@@ -2102,7 +2104,6 @@ impl PodiumGrid {
         height: f64,
     ) {
         let panel = panel_rect(width, height);
-        self.draw_main_backdrop(snapshot, state, icons, width, height);
 
         let animation = state.folder_anim.as_ref().map(|anim| {
             let progress = (anim.started.elapsed().as_secs_f64()
@@ -2238,28 +2239,6 @@ impl PodiumGrid {
             snapshot.pop();
             snapshot.restore();
         }
-    }
-
-    fn draw_main_backdrop(
-        &self,
-        snapshot: &gtk::Snapshot,
-        state: &State,
-        icons: &IconCache,
-        width: f64,
-        height: f64,
-    ) {
-        let metrics = metrics(width, height, state.main_spec);
-        let per_page = state.main_spec.per_page();
-        let start = state.main_page * per_page;
-        let end = (start + per_page).min(state.main_items.len());
-        for (offset, item) in state.main_items[start..end].iter().enumerate() {
-            let rect = cell_rect(&metrics, state.main_spec, offset);
-            self.draw_cell(snapshot, item, &rect, &metrics, icons, false, false);
-        }
-        snapshot.append_color(
-            &gdk::RGBA::new(0.0, 0.0, 0.0, 0.45),
-            &graphene::Rect::new(0.0, 0.0, width as f32, height as f32),
-        );
     }
 
     fn draw_page(

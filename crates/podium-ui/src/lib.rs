@@ -387,6 +387,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
                     from,
                     to,
                     at,
+                    start,
                 } => {
                     let ejected = match layout.items.get(folder_index) {
                         Some(podium_core::Slot::Folder(folder)) => {
@@ -397,17 +398,17 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
                     if ejected.is_some() {
                         layout.eject_folder_item(folder_index, from, to);
                     }
-                    drag_out = ejected.map(|id| (id, at));
+                    drag_out = ejected.map(|id| (id, at, start));
                 }
             }
             let resolved = resolve(&layout, &state.snapshot, state.spec.get());
             grid_for_change.set_items(resolved.items.clone());
-            if let Some((id, at)) = drag_out
+            if let Some((id, at, start)) = drag_out
                 && let Some(index) = resolved.items.iter().position(
                     |item| matches!(item, podium_core::ResolvedItem::App(app) if app.entry.id == id),
                 )
             {
-                grid_for_change.begin_main_drag_at(index, at);
+                grid_for_change.begin_main_drag_at(index, at, start);
             }
             if let Err(error) = save(&state.layout_path, &layout) {
                 eprintln!("podium: failed to save layout: {error}");
