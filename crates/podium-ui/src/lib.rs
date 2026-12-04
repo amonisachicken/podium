@@ -371,6 +371,17 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
 
     {
         let weak_state = Rc::downgrade(state);
+        grid.set_dismiss_callback(move || {
+            if let Some(state) = weak_state.upgrade()
+                && let Some(window) = state.window.borrow().as_ref()
+            {
+                hide_window(window, &state);
+            }
+        });
+    }
+
+    {
+        let weak_state = Rc::downgrade(state);
         grid.set_rename_callback(move |folder_index, current_name| {
             if let Some(state) = weak_state.upgrade() {
                 prompt_rename(&state, folder_index, &current_name);

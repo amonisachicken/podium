@@ -302,6 +302,8 @@ struct State {
     main_page: usize,
     drag: Option<Drag>,
     suppress_click: bool,
+    last_drag_end: Option<Instant>,
+    on_dismiss: Option<Rc<dyn Fn()>>,
     folder_index: Option<usize>,
     folder_id: Option<String>,
     context_menu: Option<gtk::Popover>,
@@ -337,6 +339,8 @@ impl Default for State {
             main_page: 0,
             drag: None,
             suppress_click: false,
+            last_drag_end: None,
+            on_dismiss: None,
             folder_index: None,
             folder_id: None,
             context_menu: None,
@@ -599,6 +603,11 @@ impl PodiumGrid {
 
     pub fn set_change_callback(&self, callback: impl Fn(GridChange) + 'static) {
         self.imp().state.borrow_mut().on_change = Some(Rc::new(callback));
+    }
+
+    /// Called when the user clicks empty space in the main grid.
+    pub fn set_dismiss_callback(&self, callback: impl Fn() + 'static) {
+        self.imp().state.borrow_mut().on_dismiss = Some(Rc::new(callback));
     }
 
     /// Called when the user asks to rename a folder (index, current name).
@@ -903,7 +912,13 @@ impl PodiumGrid {
     fn handle_click(&self, x: f64, y: f64) {
         let (item, index, callback) = {
             let mut state = self.imp().state.borrow_mut();
-            if state.suppress_click {
+            // A release right after a drag must not activate the icon. The
+            // time window also covers compositors that deliver the click
+            // release after the drag gesture ends.
+            let recent_drag = state
+                .last_drag_end
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(200));
+            if state.suppress_click || recent_drag {
                 state.suppress_click = false;
                 return;
             }
@@ -930,6 +945,13 @@ impl PodiumGrid {
             }
 
             let Some(index) = self.item_at(&state, x, y) else {
+                if state.mode.is_main() {
+                    let dismiss = state.on_dismiss.clone();
+                    drop(state);
+                    if let Some(dismiss) = dismiss {
+                        dismiss();
+                    }
+                }
                 return;
             };
             let Some(item) = state.visible.get(index).cloned() else {
@@ -1258,6 +1280,11 @@ impl PodiumGrid {
         let Some(drag) = self.take_drag() else {
             return;
         };
+        {
+            let mut state = self.imp().state.borrow_mut();
+            state.suppress_click = true;
+            state.last_drag_end = Some(Instant::now());
+        }
         let callback = self.imp().state.borrow().on_change.clone();
         let Some(callback) = callback else {
             return;
