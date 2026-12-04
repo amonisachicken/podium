@@ -32,7 +32,6 @@ use podium_core::{
     AppEntry, DesktopId, GridSpec, Layout, ScanOptions, ScanSnapshot, Scanner, XdgPaths,
     layout_path, resolve, save,
 };
-use podium_platform::SessionInfo;
 
 use grid::{GridChange, PodiumGrid};
 use icons::IconCache;
@@ -47,10 +46,9 @@ const MIN_VISIBLE: Duration = Duration::from_millis(600);
 /// still settling; without this guard the launcher would flash and disappear.
 const MIN_ACTIVE: Duration = Duration::from_millis(400);
 
-/// Bottom inset reserved for the elementary/Pantheon dock. This is the
-/// largest sensible dock height (icon size 64 plus padding/shadow); reserving it
-/// keeps the page dots above the dock even if the dock grows.
-const PANTHEON_DOCK_RESERVE: i32 = 120;
+/// Empty strip at the bottom of the launcher. It keeps the page dots clear of
+/// the edge and doubles as a click target that returns to the desktop.
+const BOTTOM_RETURN_INSET: i32 = 120;
 
 const CSS: &str = r"
 window,
@@ -183,7 +181,6 @@ struct UiState {
     overlay_mode: Cell<OverlayMode>,
     was_active: Cell<bool>,
     shown_at: Cell<Option<Instant>>,
-    hidden_at: Cell<Option<Instant>>,
     active_since: Cell<Option<Instant>>,
 }
 
@@ -217,7 +214,6 @@ pub fn run(
         overlay_mode: Cell::new(OverlayMode::Fullscreen),
         was_active: Cell::new(false),
         shown_at: Cell::new(None),
-        hidden_at: Cell::new(None),
         active_since: Cell::new(None),
     });
 
@@ -229,17 +225,6 @@ pub fn run(
     application.connect_command_line({
         let state = Rc::clone(&state);
         move |application, command_line| handle_command_line(application, command_line, &state)
-    });
-
-    // The dock activates the running application by id (without invoking the
-    // desktop Exec line). Without this handler the activation is a no-op and
-    // Gala shakes the launcher window; handle it as a toggle.
-    application.connect_activate({
-        let state = Rc::clone(&state);
-        move |application| {
-            debug("activate from the desktop");
-            toggle(application, &state);
-        }
     });
 
     let code = application.run_with_args(&["podium", command.argument()]);
@@ -299,16 +284,6 @@ fn toggle(application: &gtk::Application, state: &Rc<UiState>) {
     if window.is_visible() {
         debug("hiding overlay");
         hide_window(&window, state);
-    } else if state
-        .hidden_at
-        .get()
-        .is_some_and(|at| at.elapsed() < Duration::from_millis(500))
-    {
-        // A click on Podium's own dock icon can race the focus-loss hide:
-        // the dock activation arrives just after the window was hidden and
-        // would immediately show it again. Treat that activation as the click
-        // that closed the launcher.
-        debug("ignoring toggle right after hiding");
     } else {
         debug("showing overlay");
         show_window(&window, state);
@@ -324,13 +299,11 @@ fn hide_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
         // folder state now so the next show starts on the main grid.
         grid.close_folder_immediate();
     }
-    state.hidden_at.set(Some(Instant::now()));
     window.set_visible(false);
 }
 
 fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     refresh_apps(state);
-    state.hidden_at.set(None);
     state.was_active.set(false);
     state.active_since.set(None);
     state.shown_at.set(Some(Instant::now()));
@@ -487,8 +460,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     window.add_css_class("podium-overlay");
 
     // Must happen before the window is realized.
-    let (mode, dock_reserve) = setup_overlay(&window);
-    debug(&format!("dock reserve: {dock_reserve:?}"));
+    let mode = setup_overlay(&window);
     state.overlay_mode.set(mode);
     debug(&format!("overlay mode: {mode:?}"));
     debug(&format!("language: {:?}", state.messages.language()));
@@ -580,9 +552,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     grid.set_settings(state.settings.clone());
     grid.set_messages(state.messages);
     grid.set_started(state.started);
-    if let Some(reserve) = dock_reserve {
-        grid.set_margin_bottom(reserve);
-    }
+    grid.set_margin_bottom(BOTTOM_RETURN_INSET);
     grid.set_margin_start(8);
     grid.set_margin_end(8);
 
@@ -721,7 +691,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
         });
     }
 
-    connect_pantheon_dock_leave(&window, &grid, state);
+    connect_bottom_return(&window, state);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.add_css_class("podium-root");
@@ -924,83 +894,37 @@ fn connect_keyboard(window: &gtk::ApplicationWindow, search: &gtk::Entry, grid: 
     window.add_controller(controller);
 }
 
-/// Close the launcher when the pointer moves from the launcher into the
-/// Pantheon dock. The dock is a separate surface above us, so we never receive
-/// a click there; leaving the bottom edge is the closest observable signal.
-fn connect_pantheon_dock_leave(
-    window: &gtk::ApplicationWindow,
-    grid: &PodiumGrid,
-    state: &Rc<UiState>,
-) {
-    if state.overlay_mode.get() != OverlayMode::Pantheon
-        || std::env::var_os("PODIUM_NO_AUTO_HIDE").is_some()
-    {
-        return;
-    }
-
-    let last = Rc::new(Cell::new((0.0_f64, 0.0_f64)));
-    let generation = Rc::new(Cell::new(0_u64));
-    let motion = gtk::EventControllerMotion::new();
-
-    {
-        let last = Rc::clone(&last);
-        let generation = Rc::clone(&generation);
-        motion.connect_motion(move |_, x, y| {
-            last.set((x, y));
-            generation.set(generation.get().wrapping_add(1));
-        });
-    }
-    {
-        let generation = Rc::clone(&generation);
-        motion.connect_enter(move |_, _, _| {
-            generation.set(generation.get().wrapping_add(1));
-        });
-    }
-    {
-        let window = window.clone();
-        let grid = grid.clone();
-        let state = Rc::clone(state);
-        let last = Rc::clone(&last);
-        let generation = Rc::clone(&generation);
-        motion.connect_leave(move |_| {
-            if !window.is_visible() || grid.is_busy() {
-                return;
-            }
-            let height = f64::from(window.height());
-            let (_, y) = last.get();
-            if y < height - f64::from(PANTHEON_DOCK_RESERVE) - 24.0 {
-                return;
-            }
-            let token = generation.get().wrapping_add(1);
-            generation.set(token);
-            let window = window.clone();
-            let grid = grid.clone();
-            let state = Rc::clone(&state);
-            let generation = Rc::clone(&generation);
-            glib::timeout_add_local_once(Duration::from_millis(180), move || {
-                if generation.get() != token || !window.is_visible() || grid.is_busy() {
-                    return;
-                }
-                debug("pointer left into the dock, hiding");
-                hide_window(&window, &state);
-            });
-        });
-    }
-
-    window.add_controller(motion);
+fn connect_bottom_return(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
+    let controller = gtk::EventControllerLegacy::new();
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let window_for_event = window.clone();
+    let state = Rc::clone(state);
+    controller.connect_event(move |_, event| {
+        if event.event_type() != gdk::EventType::ButtonPress {
+            return glib::Propagation::Proceed;
+        }
+        let Some((_, y)) = event.position() else {
+            return glib::Propagation::Proceed;
+        };
+        if y < f64::from(window_for_event.height()) - f64::from(BOTTOM_RETURN_INSET) {
+            return glib::Propagation::Proceed;
+        }
+        debug("bottom strip clicked, hiding");
+        hide_window(&window_for_event, &state);
+        glib::Propagation::Stop
+    });
+    window.add_controller(controller);
 }
 
 fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
-    // Focus-loss auto-hide is reliable with an exclusive keyboard grab (layer
-    // shell) and on Pantheon, where a normal window loses focus when the dock
-    // is used. The fullscreen fallback still disables it: its focus hand-off is
-    // unreliable and made the launcher flash when started from a terminal.
+    // Focus-loss auto-hide only makes sense when the compositor guarantees an
+    // exclusive keyboard grab (layer shell). With the fullscreen fallback the
+    // focus hand-off is unreliable (the window can lose focus right after being
+    // mapped, or when the pointer is over another window), which made the
+    // launcher flash and disappear when started from a terminal.
     let force_keep_open = std::env::var_os("PODIUM_NO_AUTO_HIDE").is_some();
-    let auto_hide = matches!(
-        state.overlay_mode.get(),
-        OverlayMode::LayerShell | OverlayMode::Pantheon
-    );
-    if force_keep_open || !auto_hide {
+    let layer_shell = state.overlay_mode.get() == OverlayMode::LayerShell;
+    if force_keep_open || !layer_shell {
         debug("focus-loss auto-hide disabled for this overlay mode");
         let close_state = Rc::clone(state);
         window.connect_close_request(move |window| {
@@ -1088,7 +1012,7 @@ fn launch(entry: &AppEntry, launchers: &HashMap<String, gio::AppInfo>) {
 }
 
 #[cfg(all(feature = "layer-shell", target_os = "linux"))]
-fn setup_overlay(window: &gtk::ApplicationWindow) -> (OverlayMode, Option<i32>) {
+fn setup_overlay(window: &gtk::ApplicationWindow) -> OverlayMode {
     use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
     if gtk4_layer_shell::is_supported() {
@@ -1100,62 +1024,16 @@ fn setup_overlay(window: &gtk::ApplicationWindow) -> (OverlayMode, Option<i32>) 
         }
         window.set_exclusive_zone(-1);
         window.set_keyboard_mode(KeyboardMode::Exclusive);
-        return (OverlayMode::LayerShell, None);
+        return OverlayMode::LayerShell;
     }
-    fallback_overlay(window)
+    window.fullscreen();
+    OverlayMode::Fullscreen
 }
 
 #[cfg(not(all(feature = "layer-shell", target_os = "linux")))]
-fn setup_overlay(window: &gtk::ApplicationWindow) -> (OverlayMode, Option<i32>) {
-    fallback_overlay(window)
-}
-
-/// Overlay without layer-shell. On Pantheon with an always-visible dock we use
-/// a normal monitor-sized toplevel: Gala keeps the dock above it, so the
-/// blurred backdrop extends under the dock instead of covering it. Other
-/// sessions keep the fullscreen fallback.
-fn fallback_overlay(window: &gtk::ApplicationWindow) -> (OverlayMode, Option<i32>) {
-    let Some(reserve) = pantheon_dock_reserve() else {
-        window.fullscreen();
-        return (OverlayMode::Fullscreen, None);
-    };
-    if let Some((width, height)) = primary_monitor_size() {
-        window.set_default_size(width, height);
-        // Gala clamps normal windows to the work area (above the dock) unless
-        // their minimum size forces them past it. This keeps the blurred
-        // backdrop under the dock while Gala still stacks the dock above us.
-        window.set_size_request(width, height);
-    }
-    (OverlayMode::Pantheon, Some(reserve))
-}
-
-/// Bottom space to reserve for the Pantheon dock, or `None` when the current
-/// session should use another overlay strategy. Used by the launcher and by
-/// `podium-launcher doctor`.
-pub fn pantheon_dock_reserve() -> Option<i32> {
-    let session = SessionInfo::detect();
-    if !session
-        .desktops
-        .iter()
-        .any(|desktop| desktop.eq_ignore_ascii_case("Pantheon"))
-    {
-        return None;
-    }
-    let source = gio::SettingsSchemaSource::default()?;
-    let schema = source.lookup("io.elementary.dock", true)?;
-    let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
-    (settings.string("autohide-mode").as_str() == "never").then_some(PANTHEON_DOCK_RESERVE)
-}
-
-fn primary_monitor_size() -> Option<(i32, i32)> {
-    let display = gdk::Display::default()?;
-    let monitor = display
-        .monitors()
-        .item(0)?
-        .downcast::<gdk::Monitor>()
-        .ok()?;
-    let geometry = monitor.geometry();
-    Some((geometry.width(), geometry.height()))
+fn setup_overlay(window: &gtk::ApplicationWindow) -> OverlayMode {
+    window.fullscreen();
+    OverlayMode::Fullscreen
 }
 
 /// How the overlay surface was created.
@@ -1166,7 +1044,6 @@ fn primary_monitor_size() -> Option<(i32, i32)> {
 )]
 enum OverlayMode {
     LayerShell,
-    Pantheon,
     Fullscreen,
 }
 

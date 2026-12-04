@@ -715,7 +715,6 @@ dependencies = [
  "gtk4",
  "gtk4-layer-shell",
  "podium-core",
- "podium-platform",
  "serde",
  "toml",
 ]

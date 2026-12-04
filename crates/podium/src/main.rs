@@ -190,10 +190,8 @@ fn run_doctor() -> Result<ExitCode> {
         .desktops
         .iter()
         .any(|desktop| desktop.eq_ignore_ascii_case("Pantheon"));
-    let overlay = if let Some(reserve) = podium_ui::pantheon_dock_reserve() {
-        format!("Pantheon windowed (dock reserve {reserve}px)")
-    } else if pantheon {
-        "Fullscreen (Pantheon dock autohides or is unavailable)".to_owned()
+    let overlay = if pantheon {
+        "Fullscreen (Pantheon fallback)".to_owned()
     } else if podium_ui::layer_shell_compiled() {
         format!("{:?}", session.overlay_strategy())
     } else {

@@ -56,7 +56,7 @@
   <releases>
     <release version="0.1.2" date="2026-12-04">
       <description>
-        <p>Keep the Pantheon dock visible above the launcher and reserve space for it when the dock is set to never hide.</p>
+        <p>Add a 120 px empty bottom strip that returns to the desktop when clicked.</p>
       </description>
     </release>
     <release version="0.1.1" date="2026-12-04">

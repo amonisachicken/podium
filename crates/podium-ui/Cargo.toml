@@ -8,7 +8,6 @@ license.workspace = true
 
 [dependencies]
 podium-core = { workspace = true }
-podium-platform = { workspace = true }
 serde = { workspace = true }
 gtk = { workspace = true }
 gtk4-layer-shell = { workspace = true, optional = true }

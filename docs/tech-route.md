@@ -539,19 +539,13 @@ dark 样式和文件夹菜单共用 `menu_popover`。
 隐藏窗口时搜索框清空、文件夹立即收起（关闭动画在隐藏后无法继续），保证下次打开从主网格刷新。
 `PODIUM_DEBUG` 会打印 `refresh: N apps (M new)`。
 
-**Pantheon dock 预留（2026-12-04）**：只在 Pantheon 且 `io.elementary.dock autohide-mode=never`
-时启用。Gala 会把 fullscreen 窗口叠在 dock 之上；改用一个 **monitor 尺寸的普通无边框窗口** 后，
-dock 保持在窗口上方，模糊背景可以铺到 dock 下面。网格底部预留固定 `120px`（按最大 dock 尺寸），
-页面圆点/文件夹面板随网格高度上移。注意 Gala 会把普通窗口限制在 workarea（dock 上方）内；这里通过
-把窗口的**最小尺寸**设为显示器尺寸，让窗口实际铺到 dock 下面，同时 Gala 仍把 dock 叠在窗口之上。
-该模式下重新启用焦点丢失自动隐藏：点击 dock 应用后启动台自动关闭。模糊纹理在生成时会向外
-overscan（1.5×blur radius）再只渲染窗口视口，避免模糊采样到图像外得到一圈半透明羽化边缘。
-另外，隐藏后 500ms 内到达的 toggle 会被忽略，防止点击 dock 上的 Podium 图标时「焦点丢失先隐藏、
-dock 激活又立刻显示」的竞态。dock 是独立 surface，应用收不到它的点击事件；因此监听指针离开窗口
-底部（进入 dock 区域）并在 180ms 后关闭，覆盖「点击 dock 空白处」和「点击 dock 图标」两种情况。
-同时补上 `GtkApplication::activate`：dock 通过 app id 激活运行中的实例时不再是无操作，启动台会
-toggle，也避免了 Gala 的无效激活摇晃。条件不满足时保持原全屏逻辑（dock 会被盖住）。该条件在启动时读取，修改 dock 的
-`autohide-mode` 后需要重启启动台。多显示器暂按主屏处理。
+**底部返回条（2026-12-04）**：网格底部固定留出 120px 空白（`BOTTOM_RETURN_INSET`），页面圆点
+和文件夹面板都在它上方。窗口上用 capture 阶段的 `EventControllerLegacy` 监听鼠标按下，命中底部
+120px 就隐藏启动台，作为「返回桌面」的安全点击区；全屏、layer-shell 和文件夹模式都适用。
+
+**Pantheon 保留 dock 实验（已归档）**：曾经尝试在 Pantheon 下让 dock 保持可见并让模糊背景铺到
+dock 下方；因为 Gala 的 workarea 限制、dock 独立 surface 收不到点击，只能靠最小尺寸和指针 leave
+近似，复杂且脆弱。详细记录见 `docs/archive/pantheon-dock.md`，代码已回退到普通全屏 / layer-shell。
 
 **未实现（按下一步顺序）**：
 
