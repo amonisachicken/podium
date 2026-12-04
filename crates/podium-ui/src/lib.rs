@@ -231,6 +231,17 @@ pub fn run(
         move |application, command_line| handle_command_line(application, command_line, &state)
     });
 
+    // The dock activates the running application by id (without invoking the
+    // desktop Exec line). Without this handler the activation is a no-op and
+    // Gala shakes the launcher window; handle it as a toggle.
+    application.connect_activate({
+        let state = Rc::clone(&state);
+        move |application| {
+            debug("activate from the desktop");
+            toggle(application, &state);
+        }
+    });
+
     let code = application.run_with_args(&["podium", command.argument()]);
     i32::from(code)
 }
@@ -710,6 +721,8 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
         });
     }
 
+    connect_pantheon_dock_leave(&window, &grid, state);
+
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.add_css_class("podium-root");
     content.append(&search_shell);
@@ -909,6 +922,72 @@ fn connect_keyboard(window: &gtk::ApplicationWindow, search: &gtk::Entry, grid: 
     });
 
     window.add_controller(controller);
+}
+
+/// Close the launcher when the pointer moves from the launcher into the
+/// Pantheon dock. The dock is a separate surface above us, so we never receive
+/// a click there; leaving the bottom edge is the closest observable signal.
+fn connect_pantheon_dock_leave(
+    window: &gtk::ApplicationWindow,
+    grid: &PodiumGrid,
+    state: &Rc<UiState>,
+) {
+    if state.overlay_mode.get() != OverlayMode::Pantheon
+        || std::env::var_os("PODIUM_NO_AUTO_HIDE").is_some()
+    {
+        return;
+    }
+
+    let last = Rc::new(Cell::new((0.0_f64, 0.0_f64)));
+    let generation = Rc::new(Cell::new(0_u64));
+    let motion = gtk::EventControllerMotion::new();
+
+    {
+        let last = Rc::clone(&last);
+        let generation = Rc::clone(&generation);
+        motion.connect_motion(move |_, x, y| {
+            last.set((x, y));
+            generation.set(generation.get().wrapping_add(1));
+        });
+    }
+    {
+        let generation = Rc::clone(&generation);
+        motion.connect_enter(move |_, _, _| {
+            generation.set(generation.get().wrapping_add(1));
+        });
+    }
+    {
+        let window = window.clone();
+        let grid = grid.clone();
+        let state = Rc::clone(state);
+        let last = Rc::clone(&last);
+        let generation = Rc::clone(&generation);
+        motion.connect_leave(move |_| {
+            if !window.is_visible() || grid.is_busy() {
+                return;
+            }
+            let height = f64::from(window.height());
+            let (_, y) = last.get();
+            if y < height - f64::from(PANTHEON_DOCK_RESERVE) - 24.0 {
+                return;
+            }
+            let token = generation.get().wrapping_add(1);
+            generation.set(token);
+            let window = window.clone();
+            let grid = grid.clone();
+            let state = Rc::clone(&state);
+            let generation = Rc::clone(&generation);
+            glib::timeout_add_local_once(Duration::from_millis(180), move || {
+                if generation.get() != token || !window.is_visible() || grid.is_busy() {
+                    return;
+                }
+                debug("pointer left into the dock, hiding");
+                hide_window(&window, &state);
+            });
+        });
+    }
+
+    window.add_controller(motion);
 }
 
 fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {

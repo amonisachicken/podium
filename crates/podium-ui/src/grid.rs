@@ -1151,6 +1151,16 @@ impl PodiumGrid {
         self.queue_draw();
     }
 
+    /// True while a drag, rename, menu or folder animation owns the pointer.
+    pub fn is_busy(&self) -> bool {
+        let state = self.imp().state.borrow();
+        state.drag.is_some()
+            || state.renaming_folder.is_some()
+            || state.folder_anim.is_some()
+            || state.context_menu.is_some()
+            || self.imp().rename_popover.borrow().is_some()
+    }
+
     pub fn page_count(&self) -> usize {
         self.imp().state.borrow().page_count()
     }
