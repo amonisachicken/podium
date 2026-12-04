@@ -42,7 +42,7 @@ const DRAG_EDGE_FLIP_INTERVAL: Duration = Duration::from_millis(800);
 /// Page snapping follows LaunchNext's scroll animation: the remaining distance
 /// shrinks by 18% per 60 Hz frame (exponential convergence) until it is within
 /// half a pixel of the target.
-const PAGE_SCROLL_CONVERGENCE: f64 = 0.18;
+const PAGE_SCROLL_CONVERGENCE: f64 = 0.14;
 const PAGE_SCROLL_SNAP_PX: f64 = 0.5;
 
 /// Dragging onto the icon itself always means "make a folder"; a small margin
@@ -884,6 +884,10 @@ impl PodiumGrid {
             return;
         }
         self.imp().ticking.set(true);
+        // The previous animation may have stopped a long time ago; without the
+        // reset the first frame would integrate a clamped 50 ms step and jump
+        // a large part of the distance at once.
+        self.imp().state.borrow_mut().last_frame_us = 0;
 
         let grid = self.clone();
         self.add_tick_callback(move |_, clock| {
@@ -893,7 +897,7 @@ impl PodiumGrid {
             let last = state.last_frame_us;
             state.last_frame_us = now;
             let dt = if last == 0 {
-                1.0 / 60.0
+                1.0 / 120.0
             } else {
                 ((now - last) as f64 / 1_000_000.0).clamp(0.001, 0.05)
             };
@@ -1608,20 +1612,79 @@ impl PodiumGrid {
             return;
         }
         let panel = panel_rect(width, height);
-        let state = self.imp().state.borrow();
+        let mut state = self.imp().state.borrow_mut();
+        let metrics = folder_metrics(&panel);
+        let page = state.page;
+        let per_page = state.per_page();
+        let page_start = page * per_page;
+        let page_end = (page_start + per_page).min(state.visible.len());
+        let item_count = state.visible.len();
+        let area_right = metrics.origin_x
+            + f64::from(state.spec.columns) * (metrics.cell_w + metrics.gap_x)
+            - metrics.gap_x;
 
-        let target = if panel.contains(drag.current.0, drag.current.1) {
-            let metrics = folder_metrics(&panel);
+        if !panel.contains(drag.current.0, drag.current.1) {
+            drag.target = None;
+            drag.merge = None;
+            drag.flip_side = None;
+            drag.flip_since = None;
+            return;
+        }
+
+        let hover = if drag.current.0 < metrics.origin_x {
+            (page_end > page_start).then_some(page_start)
+        } else if drag.current.0 > area_right {
+            (page_end > page_start).then_some(page_end - 1)
+        } else {
             hit_test(&metrics, state.spec, drag.current.0, drag.current.1)
-                .map(|offset| state.page * state.per_page() + offset)
-                .filter(|index| *index < state.visible.len())
-                .filter(|index| *index != drag.index)
+                .map(|offset| page_start + offset)
+                .filter(|index| *index < page_end)
+        }
+        .filter(|index| *index != drag.index);
+
+        // Holding at the panel's inner edge flips the folder page, same as the
+        // main grid's edge flip.
+        let side = if drag.current.0 < metrics.origin_x {
+            Some(-1)
+        } else if drag.current.0 > area_right {
+            Some(1)
         } else {
             None
         };
+        if side != drag.flip_side {
+            drag.flip_side = side;
+            drag.flip_since = side.map(|_| Instant::now());
+        }
 
-        drag.target = target;
+        let flip_due = drag
+            .flip_since
+            .is_some_and(|since| since.elapsed() >= DRAG_EDGE_FLIP_INTERVAL);
+        if let (Some(direction), true) = (side, flip_due) {
+            let page_count = state.page_count();
+            let next =
+                (page as i64 + i64::from(direction)).clamp(0, page_count as i64 - 1) as usize;
+            if next != page {
+                state.page = next;
+                drag.flip_since = Some(Instant::now());
+                let start = next * per_page;
+                let end = (start + per_page).min(item_count);
+                drag.target = if direction > 0 {
+                    end.checked_sub(1)
+                } else {
+                    Some(start)
+                }
+                .filter(|index| *index != drag.index && *index < item_count);
+                drag.merge = None;
+                drop(state);
+                self.ensure_tick();
+                self.queue_draw();
+                return;
+            }
+        }
+
+        drag.target = hover;
         drag.merge = None;
+        drop(state);
     }
 
     fn main_index_at(&self, x: f64, y: f64) -> Option<usize> {
@@ -2276,8 +2339,8 @@ mod tests {
             assert!(frames < 600, "animation never settled");
         }
         assert!(
-            (30..=45).contains(&frames),
-            "settled after {frames} frames ({:.2} s), expected ~38",
+            (48..=70).contains(&frames),
+            "settled after {frames} frames ({:.2} s), expected ~55",
             f64::from(frames) / 60.0
         );
 
@@ -2294,7 +2357,7 @@ mod tests {
             assert!(frames < 1200, "animation never settled");
         }
         assert!(
-            (60..=95).contains(&frames),
+            (95..=140).contains(&frames),
             "settled after {frames} frames ({:.2} s) at 120 Hz",
             f64::from(frames) / 120.0
         );
