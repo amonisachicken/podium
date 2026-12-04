@@ -1,0 +1,13 @@
+[package]
+name = "podium-platform"
+description = "Wayland session, compositor and desktop integration for podium"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
