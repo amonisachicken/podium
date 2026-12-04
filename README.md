@@ -16,7 +16,7 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 - **Persistence** to `$XDG_CONFIG_HOME/podium/layout.json` with atomic writes and schema versioning.
 - **Search scoring** (exact / prefix / word prefix / acronym / subsequence / substring, multi-word queries).
 - **Wayland session detection** (niri, Hyprland, Sway, KDE, GNOME) and the overlay strategy decision (layer-shell vs fullscreen fallback).
-- **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and focus loss hide it; launching an app closes it.
+- **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and launching an app hide it; on layer-shell it also hides when it loses focus, while the fullscreen fallback stays open (the focus hand-off is unreliable there).
 - **Single instance**: `podium toggle` toggles the running instance through `GtkApplication` activation, `podium service` preloads the window without showing it, `podium quit` stops it. No pid files.
 - **Custom paged grid**: a `GtkWidget` that paints icons and labels with Gsk render nodes (cached per size), a 7x5 grid from the monitor size, spring page snapping, page dots, hover and keyboard selection, and a search filter that flattens folders into ranked results.
 - **Keyboard driven**: arrows move the selection (and flip pages at the edges), PageUp/PageDown flip pages, Enter launches, Escape hides (or closes a folder first). Typing goes straight to the search field.
@@ -74,6 +74,10 @@ cargo run -p podium -- layout
 > The launcher is a daemon: hiding the overlay (Escape, focus loss) keeps the
 > process alive so the next toggle is instant. Run `podium quit` or press
 > `Ctrl+C` to stop a `cargo run` session.
+>
+> If a `podium` instance is already running, `cargo run` toggles that instance
+> instead of starting a new one — run `pkill -x podium` after rebuilding if you
+> want to be sure you are looking at fresh code.
 
 ### Debug aids
 

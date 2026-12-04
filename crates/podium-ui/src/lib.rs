@@ -82,6 +82,7 @@ struct UiState {
     snapshot: ScanSnapshot,
     spec: Cell<GridSpec>,
     layout_path: PathBuf,
+    overlay_mode: Cell<OverlayMode>,
     modal_open: Cell<u32>,
     was_active: Cell<bool>,
     shown_at: Cell<Option<Instant>>,
@@ -100,6 +101,7 @@ pub fn run(layout: Layout, snapshot: ScanSnapshot, command: UiCommand) -> i32 {
         snapshot,
         spec: Cell::new(GridSpec::LAUNCHPAD),
         layout_path: layout_path(&XdgPaths::from_env()),
+        overlay_mode: Cell::new(OverlayMode::Fullscreen),
         modal_open: Cell::new(0),
         was_active: Cell::new(false),
         shown_at: Cell::new(None),
@@ -242,6 +244,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
 
     // Must happen before the window is realized.
     let mode = setup_overlay(&window);
+    state.overlay_mode.set(mode);
     debug(&format!("overlay mode: {mode:?}"));
 
     let display = gdk::Display::default().expect("a display");
@@ -567,9 +570,15 @@ fn connect_keyboard(window: &gtk::ApplicationWindow, search: &gtk::Entry, grid: 
 }
 
 fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
-    // Development aid: some test environments never grant focus, and keeping
-    // the overlay open makes screenshots and manual inspection possible.
-    if std::env::var_os("PODIUM_NO_AUTO_HIDE").is_some() {
+    // Focus-loss auto-hide only makes sense when the compositor guarantees an
+    // exclusive keyboard grab (layer shell). With the fullscreen fallback the
+    // focus hand-off is unreliable (the window can lose focus right after being
+    // mapped, or when the pointer is over another window), which made the
+    // launcher flash and disappear when started from a terminal.
+    let force_keep_open = std::env::var_os("PODIUM_NO_AUTO_HIDE").is_some();
+    let layer_shell = state.overlay_mode.get() == OverlayMode::LayerShell;
+    if force_keep_open || !layer_shell {
+        debug("focus-loss auto-hide disabled for this overlay mode");
         let close_state = Rc::clone(state);
         window.connect_close_request(move |window| {
             hide_window(window, &close_state);
