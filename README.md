@@ -51,6 +51,18 @@ cargo build --release -p podium --features layer-shell
 
 See [docs/hotkey.md](docs/hotkey.md) for binding a key and for autostart.
 
+## Install
+
+This checkout is installed user-locally on this machine:
+
+- `~/.local/bin/podium` (the binary; `~/.local/bin` is not in this shell's `PATH`)
+- `~/.local/share/applications/dev.podium.Podium.desktop` (a "podium" entry in the application menu)
+- hicolor icons under `~/.local/share/icons/hicolor/`
+- `~/.config/autostart/dev.podium.Podium.desktop` (preloads `podium service` at login)
+
+For the layout, upgrade commands, hotkey setup, verification and removal, see
+[docs/install.md](docs/install.md).
+
 ## Configuration
 
 Settings live in `$XDG_CONFIG_HOME/podium/settings.toml` (usually `~/.config/podium/settings.toml`).
