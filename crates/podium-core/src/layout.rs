@@ -11,6 +11,7 @@ use crate::model::{
     ResolvedItem, ResolvedLayout, Slot,
 };
 use crate::scan::ScanSnapshot;
+use crate::search::pinyin_forms;
 
 /// Folders show fewer icons per page than the main grid.
 pub const FOLDER_GRID: GridSpec = GridSpec {
@@ -126,15 +127,27 @@ fn resolve_slot(slot: &Slot, snapshot: &ScanSnapshot) -> ResolvedItem {
 
 fn resolve_app(app: &AppSlot, snapshot: &ScanSnapshot) -> ResolvedItem {
     match snapshot.find(&app.id) {
-        Some(entry) => ResolvedItem::App(ResolvedApp {
-            slot: app.clone(),
-            entry: entry.clone(),
-            display_name: app
+        Some(entry) => {
+            let display_name = app
                 .title
                 .clone()
                 .filter(|title| !title.trim().is_empty())
-                .unwrap_or_else(|| entry.name.clone()),
-        }),
+                .unwrap_or_else(|| entry.name.clone());
+            let (pinyin, pinyin_initials, pinyin_alternatives) = match pinyin_forms(&display_name) {
+                Some((pinyin, initials, alternatives)) => {
+                    (Some(pinyin), Some(initials), alternatives)
+                }
+                None => (None, None, Vec::new()),
+            };
+            ResolvedItem::App(ResolvedApp {
+                slot: app.clone(),
+                entry: entry.clone(),
+                display_name,
+                pinyin,
+                pinyin_initials,
+                pinyin_alternatives,
+            })
+        }
         None => ResolvedItem::Missing(MissingApp {
             slot: app.clone(),
             display_name: app
@@ -153,11 +166,18 @@ fn resolve_folder(folder: &FolderSlot, snapshot: &ScanSnapshot) -> ResolvedItem 
         .map(|app| resolve_app(app, snapshot))
         .collect();
     let page_count = Paging::new(FOLDER_GRID).page_count(items.len());
+    let (pinyin, pinyin_initials, pinyin_alternatives) = match pinyin_forms(&folder.name) {
+        Some((pinyin, initials, alternatives)) => (Some(pinyin), Some(initials), alternatives),
+        None => (None, None, Vec::new()),
+    };
 
     ResolvedItem::Folder(ResolvedFolder {
         slot: folder.clone(),
         items,
         page_count,
+        pinyin,
+        pinyin_initials,
+        pinyin_alternatives,
     })
 }
 

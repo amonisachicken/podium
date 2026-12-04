@@ -237,7 +237,10 @@ fn snapshot(&self, snapshot: &gtk::Snapshot) {
 ### 5.6 搜索
 
 - 归一化：NFKD + 小写 + 去空白；
-- 索引项：`name / tokens / acronym / pinyin / pinyin_initials`（`pinyin` crate，多音字用词典兜底）；
+- 索引项：`name` 直接匹配，加 `pinyin`（空格分隔音节）、`pinyin_initials` 和
+  `pinyin_alternatives`。转换用 `pinyin` crate（关闭 tone/compat，只开 plain + heteronym），
+  多音字对每个歧义字生成一个替换变体（乐 → le/yue），最多 16 个；pinyin 命中扣 150 分、
+  首字母扣 300 分，保证直接名字匹配优先；
 - 打分照搬 LaunchNext 的梯度（1000 / 700 / 520 / 470 / 子序列 / 180），实测排序手感接近 Spotlight；
 - 搜索框用 `GtkEntry`（IME、候选窗、选区、无障碍全部现成），**不要自绘输入框**；
 - 结果用同一套网格渲染（只是换数据源），这样搜索态和网格态视觉连续，正是 Launchpad 的做法。
@@ -498,8 +501,7 @@ podium 右键菜单的 "Keep in Dock" 先走 `AddLauncher`（dock 即时加入�
 
 **未实现（按下一步顺序）**：
 
-1. 拼音/首字母搜索（中文应用名）
-2. 多显示器：在指针所在屏打开，每屏独立网格（目前只按主屏计算、窗口只开在主屏）
+1. 多显示器：在指针所在屏打开，每屏独立网格（目前只按主屏计算、窗口只开在主屏）
 3. layer-shell 在 niri/sway/Hyprland 真机验证；GlobalShortcuts portal 自动注册
 4. 打包（Flatpak / AUR / deb）、CI、AppStream metainfo
 5. 图标磁盘缓存与启动性能（当前每次启动重新扫描/渲染纹理）
@@ -509,3 +511,8 @@ podium 右键菜单的 "Keep in Dock" 先走 `AddLauncher`（dock 即时加入�
 **已知取舍**：`AppSlot` 只存 desktop id，因此未安装应用的占位名由 id 推导
 （`org.gnome.Nautilus.desktop` → `Nautilus`），不保留最后一次的真实名称；需要的话加一个
 `last_name` 字段并升 schema 即可。
+
+**应用图标（2026-12-04）**：`assets/podium.svg` 是矢量源文件，另导出
+`podium-{32,64,128,256,512,1024}.png`。设计沿用参考 `AppIcon.icns` 的 macOS 圆角方形 + 3×3
+彩色启动格结构，换成偏冷色的渐变和紫色中心格作为品牌区分；32px 下仍能辨认。打包时安装到
+`hicolor` 即可（当前还没有安装脚本）。

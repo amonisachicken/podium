@@ -15,6 +15,7 @@ podium-ui = { path = "crates/podium-ui" }
 
 # core
 serde = { version = "1", features = ["derive", "rc"] }
+pinyin = { version = "0.10", default-features = false, features = ["plain", "heteronym"] }
 serde_json = "1"
 thiserror = "2"
 walkdir = "2"

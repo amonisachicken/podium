@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.5" stop-color="#f7f8fc"/>
+      <stop offset="1" stop-color="#e7e9f1"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="green" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5ee89a"/>
+      <stop offset="1" stop-color="#22b573"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd95e"/>
+      <stop offset="1" stop-color="#f5a623"/>
+    </linearGradient>
+    <linearGradient id="orange" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffab63"/>
+      <stop offset="1" stop-color="#f2703f"/>
+    </linearGradient>
+    <linearGradient id="red" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff7b7b"/>
+      <stop offset="1" stop-color="#e03131"/>
+    </linearGradient>
+    <linearGradient id="violet" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#bda6ff"/>
+      <stop offset="1" stop-color="#7c5cfc"/>
+    </linearGradient>
+    <linearGradient id="pink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff9fbd"/>
+      <stop offset="1" stop-color="#f0508a"/>
+    </linearGradient>
+    <linearGradient id="purple" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b18cf2"/>
+      <stop offset="1" stop-color="#6b46c1"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#63b8ff"/>
+      <stop offset="1" stop-color="#1c7ed6"/>
+    </linearGradient>
+    <linearGradient id="teal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#79efc8"/>
+      <stop offset="1" stop-color="#0ca678"/>
+    </linearGradient>
+
+    <filter id="baseShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="16" stdDeviation="24" flood-color="#0b0d18" flood-opacity="0.32"/>
+    </filter>
+    <filter id="tileShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="9" stdDeviation="10" flood-color="#0b0d18" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+
+  <!-- macOS-style rounded square -->
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#base)" filter="url(#baseShadow)"/>
+  <rect x="66" y="66" width="892" height="892" rx="206" fill="none" stroke="#ffffff" stroke-opacity="0.85" stroke-width="2"/>
+
+  <!-- 3x3 launcher grid -->
+  <g filter="url(#tileShadow)">
+    <rect x="192" y="192" width="176" height="176" rx="52" fill="url(#green)"/>
+    <rect x="424" y="192" width="176" height="176" rx="52" fill="url(#amber)"/>
+    <rect x="656" y="192" width="176" height="176" rx="52" fill="url(#orange)"/>
+
+    <rect x="192" y="424" width="176" height="176" rx="52" fill="url(#red)"/>
+    <rect x="424" y="424" width="176" height="176" rx="52" fill="url(#violet)"/>
+    <rect x="656" y="424" width="176" height="176" rx="52" fill="url(#pink)"/>
+
+    <rect x="192" y="656" width="176" height="176" rx="52" fill="url(#purple)"/>
+    <rect x="424" y="656" width="176" height="176" rx="52" fill="url(#blue)"/>
+    <rect x="656" y="656" width="176" height="176" rx="52" fill="url(#teal)"/>
+  </g>
+
+  <!-- top-edge highlights -->
+  <g fill="url(#shine)" opacity="0.7">
+    <rect x="192" y="192" width="176" height="88" rx="52"/>
+    <rect x="424" y="192" width="176" height="88" rx="52"/>
+    <rect x="656" y="192" width="176" height="88" rx="52"/>
+    <rect x="192" y="424" width="176" height="88" rx="52"/>
+    <rect x="424" y="424" width="176" height="88" rx="52"/>
+    <rect x="656" y="424" width="176" height="88" rx="52"/>
+    <rect x="192" y="656" width="176" height="88" rx="52"/>
+    <rect x="424" y="656" width="176" height="88" rx="52"/>
+    <rect x="656" y="656" width="176" height="88" rx="52"/>
+  </g>
+
+  <!-- gentle diagonal light across the glass -->
+  <path d="M64 300 L960 120 L960 64 L64 64 Z" fill="#ffffff" opacity="0.18"/>
+</svg>

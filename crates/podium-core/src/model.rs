@@ -418,6 +418,12 @@ pub struct ResolvedApp {
     pub entry: Arc<AppEntry>,
     /// `slot.title` when the user renamed the app, otherwise the entry name.
     pub display_name: String,
+    /// Space separated pinyin syllables of a Chinese `display_name`.
+    pub pinyin: Option<String>,
+    /// First letters of those syllables.
+    pub pinyin_initials: Option<String>,
+    /// Alternative readings for heteronyms (乐 → le/yue), spaced syllables.
+    pub pinyin_alternatives: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -431,6 +437,10 @@ pub struct ResolvedFolder {
     pub slot: FolderSlot,
     pub items: Vec<ResolvedItem>,
     pub page_count: usize,
+    /// Pinyin of a Chinese folder name, for search.
+    pub pinyin: Option<String>,
+    pub pinyin_initials: Option<String>,
+    pub pinyin_alternatives: Vec<String>,
 }
 
 impl ResolvedFolder {

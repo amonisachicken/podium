@@ -4,3 +4,6 @@
 .direnv
 .idea
 .vscode
+
+# local reference icon, not part of the project
+/AppIcon.icns

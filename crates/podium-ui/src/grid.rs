@@ -18,7 +18,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{glib, graphene, pango};
 
-use podium_core::{AppEntry, DesktopId, GridSpec, Paging, ResolvedFolder, ResolvedItem, score};
+use podium_core::{AppEntry, DesktopId, GridSpec, Paging, ResolvedFolder, ResolvedItem, score_app};
 
 use crate::icons::IconCache;
 use crate::settings::Settings;
@@ -523,22 +523,40 @@ fn rebuild_visible(state: &mut State) {
     for item in &state.items {
         match item {
             ResolvedItem::App(app) => {
-                if let Some(score) = score(query, &app.display_name) {
+                if let Some(score) = score_app(
+                    query,
+                    &app.display_name,
+                    app.pinyin.as_deref(),
+                    app.pinyin_initials.as_deref(),
+                    &app.pinyin_alternatives,
+                ) {
                     matches.push((score, item.clone()));
                 }
             }
             ResolvedItem::Missing(missing) => {
-                if let Some(score) = score(query, &missing.display_name) {
+                if let Some(score) = score_app(query, &missing.display_name, None, None, &[]) {
                     matches.push((score, item.clone()));
                 }
             }
             ResolvedItem::Folder(folder) => {
-                if let Some(score) = score(query, &folder.slot.name) {
+                if let Some(score) = score_app(
+                    query,
+                    &folder.slot.name,
+                    folder.pinyin.as_deref(),
+                    folder.pinyin_initials.as_deref(),
+                    &folder.pinyin_alternatives,
+                ) {
                     matches.push((score, item.clone()));
                 }
                 for child in &folder.items {
                     if let ResolvedItem::App(app) = child
-                        && let Some(score) = score(query, &app.display_name)
+                        && let Some(score) = score_app(
+                            query,
+                            &app.display_name,
+                            app.pinyin.as_deref(),
+                            app.pinyin_initials.as_deref(),
+                            &app.pinyin_alternatives,
+                        )
                     {
                         matches.push((score, child.clone()));
                     }
@@ -3055,6 +3073,9 @@ mod tests {
                         &format!("App {index}"),
                     )),
                     display_name: format!("App {index}"),
+                    pinyin: None,
+                    pinyin_initials: None,
+                    pinyin_alternatives: Vec::new(),
                 })
             })
             .collect();

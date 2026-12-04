@@ -2,8 +2,8 @@
 //!
 //! The score ladder mirrors what a launcher user expects: an exact name wins,
 //! then a prefix, then a word prefix, then an acronym, then a subsequence, and
-//! finally a plain substring. Pinyin transliteration is a follow-up; the API is
-//! shaped so it can be added without changing callers.
+//! finally a plain substring. Chinese names are additionally matched through
+//! their pinyin (full syllables and initials), slightly below direct matches.
 
 /// Lowercase, collapse whitespace and trim.
 pub fn normalize(value: &str) -> String {
@@ -28,6 +28,114 @@ pub fn normalize(value: &str) -> String {
         out.pop();
     }
     out
+}
+
+/// Pinyin for a name with Chinese characters: space separated syllables, their
+/// initials, and alternative readings for ambiguous characters (乐 → le/yue).
+/// Returns `None` when the name has no transliterable text.
+pub fn pinyin_forms(name: &str) -> Option<(String, String, Vec<String>)> {
+    use pinyin::ToPinyinMulti;
+
+    let mut choices: Vec<Vec<String>> = Vec::new();
+    let mut found = false;
+
+    for ch in name.chars() {
+        if let Some(multi) = ch.to_pinyin_multi() {
+            found = true;
+            let readings: Vec<String> = multi
+                .into_iter()
+                .map(|pinyin| pinyin.plain().to_owned())
+                .collect();
+            choices.push(readings);
+        } else if ch.is_ascii_alphanumeric() {
+            choices.push(vec![ch.to_string()]);
+        }
+    }
+
+    if !found {
+        return None;
+    }
+
+    let base: Vec<&str> = choices
+        .iter()
+        .map(|readings| readings[0].as_str())
+        .collect();
+    let syllables = base.join(" ");
+    let initials: String = base
+        .iter()
+        .filter_map(|token| token.chars().next())
+        .collect();
+
+    // Vary one ambiguous character at a time: enough for names like 音乐 and
+    // cheap even for long names.
+    let mut alternatives: Vec<String> = Vec::new();
+    for (index, readings) in choices.iter().enumerate() {
+        for reading in &readings[1..] {
+            let mut tokens = base.clone();
+            tokens[index] = reading.as_str();
+            let variant = tokens.join(" ");
+            if variant != syllables && !alternatives.contains(&variant) {
+                alternatives.push(variant);
+            }
+            if alternatives.len() >= 16 {
+                break;
+            }
+        }
+        if alternatives.len() >= 16 {
+            break;
+        }
+    }
+
+    Some((syllables, initials, alternatives))
+}
+
+/// Like [`score`], but also tries the precomputed pinyin and initials of a
+/// Chinese display name. Direct name matches rank above transliterations.
+pub fn score_app(
+    query: &str,
+    name: &str,
+    pinyin: Option<&str>,
+    initials: Option<&str>,
+    alternatives: &[String],
+) -> Option<u32> {
+    const PINYIN_PENALTY: u32 = 150;
+    const INITIALS_PENALTY: u32 = 300;
+
+    let direct = score(query, name);
+    let query = normalize(query);
+
+    let mut best = direct;
+    if let Some(pinyin) = pinyin {
+        best = max_score(best, pinyin_score(&query, pinyin, PINYIN_PENALTY));
+    }
+    for alternative in alternatives {
+        best = max_score(best, pinyin_score(&query, alternative, PINYIN_PENALTY + 20));
+    }
+    if let Some(initials) = initials {
+        let initials = normalize(initials);
+        best = max_score(
+            best,
+            score(&query, &initials).map(|score| score.saturating_sub(INITIALS_PENALTY)),
+        );
+    }
+    best
+}
+
+fn pinyin_score(query: &str, syllables: &str, penalty: u32) -> Option<u32> {
+    let compact: String = syllables.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let mut best = score(query, &compact);
+    if query.contains(' ') {
+        best = max_score(best, score(query, syllables));
+    }
+    best.map(|score| score.saturating_sub(penalty))
+}
+
+fn max_score(left: Option<u32>, right: Option<u32>) -> Option<u32> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(left.max(right)),
+        (Some(score), None) | (None, Some(score)) => Some(score),
+        (None, None) => None,
+    }
 }
 
 /// First character of every whitespace separated word.
@@ -130,6 +238,81 @@ fn subsequence_score(query: &str, name: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinyin_forms_split_syllables_and_initials() {
+        let (syllables, initials, alternatives) = pinyin_forms("微信").expect("pinyin");
+        assert_eq!(syllables, "wei xin");
+        assert_eq!(initials, "wx");
+        // The heteronym table may still report rare readings; the base form
+        // must stay exact.
+        assert!(alternatives.len() <= 16);
+
+        let (syllables, initials, alternatives) = pinyin_forms("网易云音乐").expect("pinyin");
+        assert_eq!(syllables, "wang yi yun yin le");
+        assert_eq!(initials, "wyyyl");
+        assert!(
+            alternatives
+                .iter()
+                .any(|variant| variant == "wang yi yun yin yue")
+        );
+
+        assert!(pinyin_forms("Firefox").is_none());
+    }
+
+    #[test]
+    fn pinyin_and_initials_match_chinese_names() {
+        let (syllables, initials, alternatives) = pinyin_forms("微信").expect("pinyin");
+        for query in ["weixin", "wei xin", "wx"] {
+            assert!(
+                score_app(
+                    query,
+                    "微信",
+                    Some(&syllables),
+                    Some(&initials),
+                    &alternatives
+                )
+                .is_some(),
+                "query {query} should match"
+            );
+        }
+        assert!(
+            score_app(
+                "wechat",
+                "微信",
+                Some(&syllables),
+                Some(&initials),
+                &alternatives
+            )
+            .is_none()
+        );
+
+        // Direct name matches outrank transliterations of other apps.
+        let direct = score_app("weixin", "Weixin", None, None, &[]).expect("direct");
+        let transliterated = score_app(
+            "weixin",
+            "微信",
+            Some(&syllables),
+            Some(&initials),
+            &alternatives,
+        )
+        .expect("pinyin");
+        assert!(direct > transliterated);
+
+        // Heteronyms: 音乐 is "yinyue", not "yinle".
+        let (syllables, initials, alternatives) = pinyin_forms("网易云音乐").expect("pinyin");
+        assert!(
+            score_app(
+                "wangyiyunyinyue",
+                "网易云音乐",
+                Some(&syllables),
+                Some(&initials),
+                &alternatives
+            )
+            .is_some(),
+            "heteronym reading should match"
+        );
+    }
 
     #[test]
     fn normalizes_case_and_spaces() {

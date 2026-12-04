@@ -1,12 +1,14 @@
 # podium
 
+<img src="assets/podium-256.png" width="96" align="right" alt="podium icon">
+
 A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland desktops, written in Rust with GTK4.
 
 ![podium showing the first page of the grid](docs/screenshot.png)
 
 ![an open folder](docs/screenshot-folder.png)
 
-> **Status: milestone 3.** The core is implemented and tested, the launcher runs as an on-demand overlay, and the grid supports drag-and-drop reordering and folders: drag an icon onto another to create a folder, drag onto an existing folder to add to it, and click a folder to open it. The blurred wallpaper is drawn behind the grid; the folder glass backdrop is next.
+> **Status: feature-complete for daily use.** The launcher runs as an on-demand overlay with search (including Chinese pinyin), folders, drag and drop, cross-page dragging, GPU-blurred wallpaper, a frosted-glass folder panel, Pantheon dock integration and a settings file. Remaining work is platform coverage and packaging (see the roadmap).
 
 ## What works today
 
@@ -14,7 +16,7 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 - **Desktop entry parsing** with localized `Name[zh_CN]` resolution, escapes, list values, `Exec` field code handling, and the filters that matter in practice (`Type`, `Hidden`, `NoDisplay`, `TryExec`, optional `OnlyShowIn`/`NotShowIn`).
 - **Layout model** (`app | folder | empty` slots, one level of folders), derived pagination (7x5 classic grid, scaled down on small displays), reconciliation that never drops the position of an uninstalled app and never reorders the user's arrangement.
 - **Persistence** to `$XDG_CONFIG_HOME/podium/layout.json` with atomic writes and schema versioning.
-- **Search scoring** (exact / prefix / word prefix / acronym / subsequence / substring, multi-word queries).
+- **Search scoring** (exact / prefix / word prefix / acronym / subsequence / substring, multi-word queries). Chinese names also match through full pinyin and initials, including heteronym readings (乐 → le/yue), so `wyyy`, `wangyiyunyinyue` or `yinyue` find 网易云音乐; direct name matches rank above transliterations.
 - **Wayland session detection** (niri, Hyprland, Sway, KDE, GNOME) and the overlay strategy decision (layer-shell vs fullscreen fallback).
 - **Wallpaper backdrop**: finds the session wallpaper (`PODIUM_WALLPAPER`, then GNOME/Pantheon gsettings, KDE's appletsrc, sway/i3 `bg`), blurs it once into a texture with a `GskBlurNode` (GPU: Vulkan or NGL) and draws it cover-cropped under a dark scrim, fading in on show. The texture is rebuilt when the wallpaper file or the window size changes. With no wallpaper the launcher keeps its dark backdrop.
 - **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and launching an app hide it; on layer-shell it also hides when it loses focus, while the fullscreen fallback stays open (the focus hand-off is unreliable there).
@@ -163,6 +165,6 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 3. ~~Folders and drag & drop~~ (done, including rename/delete, in-folder reordering, dragging out and cross-page drag in the main grid).
 4. ~~Wallpaper blur + folder glass backdrop~~ (done: GPU `GskBlurNode` for the wallpaper, the same texture behind a rounded clip for the folder panel).
 5. ~~Settings file~~ (done: `settings.toml` with every tuned constant).
-6. Pinyin search, multi-monitor, packaging (Flatpak, AUR, deb).
+6. ~~Pinyin search~~ (done: full pinyin, initials, heteronym alternatives); multi-monitor and packaging (Flatpak, AUR, deb) remain.
 
 See [docs/tech-route.md](docs/tech-route.md) for the reasoning behind these choices.

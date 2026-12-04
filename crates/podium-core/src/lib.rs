@@ -36,7 +36,7 @@ pub use model::{
 };
 pub use persist::{PersistError, layout_path, load, load_or_default, save};
 pub use scan::{RootStatus, ScanIssue, ScanOptions, ScanSnapshot, Scanner, ShadowedEntry, scan};
-pub use search::{acronym, normalize, score};
+pub use search::{acronym, normalize, pinyin_forms, score, score_app};
 pub use xdg::XdgPaths;
 
 /// The layout/state schema version written to disk.
