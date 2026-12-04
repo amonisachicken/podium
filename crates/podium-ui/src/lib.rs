@@ -1028,6 +1028,10 @@ fn fallback_overlay(window: &gtk::ApplicationWindow) -> (OverlayMode, Option<i32
     };
     if let Some((width, height)) = primary_monitor_size() {
         window.set_default_size(width, height);
+        // Gala clamps normal windows to the work area (above the dock) unless
+        // their minimum size forces them past it. This keeps the blurred
+        // backdrop under the dock while Gala still stacks the dock above us.
+        window.set_size_request(width, height);
     }
     (OverlayMode::Pantheon, Some(reserve))
 }
