@@ -18,7 +18,7 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 - **Wayland session detection** (niri, Hyprland, Sway, KDE, GNOME) and the overlay strategy decision (layer-shell vs fullscreen fallback).
 - **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and launching an app hide it; on layer-shell it also hides when it loses focus, while the fullscreen fallback stays open (the focus hand-off is unreliable there).
 - **Single instance**: `podium toggle` toggles the running instance through `GtkApplication` activation, `podium service` preloads the window without showing it, `podium quit` stops it. No pid files.
-- **Custom paged grid**: a `GtkWidget` that paints icons and labels with Gsk render nodes (cached per size), a 7x5 grid from the monitor size, spring page snapping, page dots, hover and keyboard selection, and a search filter that flattens folders into ranked results.
+- **Custom paged grid**: a `GtkWidget` that paints icons and labels with Gsk render nodes (cached per size), a 7x5 grid from the monitor size, spring page snapping, page dots, hover and keyboard selection, and a search filter that flattens folders into ranked results. One scroll gesture flips at most one page; while dragging, holding the pointer at the window edge for 0.8 s flips a page so an icon can be moved across pages.
 - **Keyboard driven**: arrows move the selection (and flip pages at the edges), PageUp/PageDown flip pages, Enter launches, Escape hides (or closes a folder first). Typing goes straight to the search field.
 - **Drag and drop**: pick up an icon and the other tiles make room; drop to reorder, hold over an application for 450 ms to merge both into a folder, or drop onto a folder to add to it. Every change is written to the layout immediately.
 - **Folders**: a folder tile previews up to four applications; clicking it opens a panel with its own 5x3 grid, page dots and keyboard navigation. Right-click a folder to open it, rename it or delete it (its applications return to the grid). Drag applications inside a folder to reorder them, or drag one outside the panel to put it back on the grid; a folder that loses its last application disappears. Escape or a click outside closes the panel.
@@ -117,7 +117,7 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 
 1. ~~Layer-shell overlay + `podium toggle` + single instance~~ (done; `GlobalShortcuts` portal registration still pending, compositor keybinds work today).
 2. ~~Custom paged grid widget (Gsk render nodes, spring page snapping, search)~~ (done).
-3. ~~Folders and drag & drop~~ (done, including rename/delete, in-folder reordering and dragging out; cross-page drag is still missing).
+3. ~~Folders and drag & drop~~ (done, including rename/delete, in-folder reordering, dragging out and cross-page drag in the main grid).
 4. Wallpaper blur + folder backdrop blur.
 5. Pinyin search, icon theming polish, packaging (Flatpak, AUR, deb).
 

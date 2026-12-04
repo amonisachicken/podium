@@ -22,7 +22,16 @@ use podium_core::{AppEntry, DesktopId, GridSpec, Paging, ResolvedFolder, Resolve
 
 use crate::icons::IconCache;
 
-const SCROLL_PAGE_STEP: f64 = 1.0;
+/// One page per scroll gesture: a gesture flips at most one page and only
+/// resets after this much silence. Mirrors LaunchNext's "one swipe, one page".
+const SCROLL_PAGE_THRESHOLD: f64 = 0.5;
+const SCROLL_IDLE_RESET: Duration = Duration::from_millis(150);
+
+/// While dragging, holding the pointer within this margin of the window edge
+/// flips pages, at most one flip every `DRAG_EDGE_FLIP_INTERVAL` (LaunchNext's
+/// edgeFlipMargin / autoFlipInterval).
+const DRAG_EDGE_MARGIN: f64 = 15.0;
+const DRAG_EDGE_FLIP_INTERVAL: Duration = Duration::from_millis(800);
 
 /// Spring parameters for page snapping: slightly underdamped, ~300 ms.
 const SPRING_STIFFNESS: f64 = 320.0;
@@ -256,6 +265,8 @@ struct Drag {
     target: Option<usize>,
     merge: Option<usize>,
     merge_since: Option<Instant>,
+    flip_side: Option<i32>,
+    flip_since: Option<Instant>,
 }
 
 struct State {
@@ -270,6 +281,8 @@ struct State {
     velocity: f64,
     last_frame_us: i64,
     scroll_accumulator: f64,
+    scroll_latch: bool,
+    scroll_generation: u64,
     selected: Option<usize>,
     hovered: Option<usize>,
     mode: GridMode,
@@ -300,6 +313,8 @@ impl Default for State {
             velocity: 0.0,
             last_frame_us: 0,
             scroll_accumulator: 0.0,
+            scroll_latch: false,
+            scroll_generation: 0,
             selected: None,
             hovered: None,
             mode: GridMode::Main,
@@ -514,6 +529,7 @@ impl PodiumGrid {
         state.hovered = None;
         state.drag = None;
         state.scroll_accumulator = 0.0;
+        state.scroll_latch = false;
         rebuild_visible(&mut state);
         drop(state);
         self.queue_draw();
@@ -594,6 +610,7 @@ impl PodiumGrid {
             state.hovered = None;
             state.drag = None;
             state.scroll_accumulator = 0.0;
+            state.scroll_latch = false;
         }
         self.queue_draw();
     }
@@ -1022,36 +1039,57 @@ impl PodiumGrid {
         }
 
         let mut state = self.imp().state.borrow_mut();
-        state.scroll_accumulator += delta;
-        let count = state.page_count();
-        let mut handled = false;
+        state.scroll_generation = state.scroll_generation.wrapping_add(1);
+        let generation = state.scroll_generation;
 
-        while state.scroll_accumulator >= SCROLL_PAGE_STEP {
-            state.scroll_accumulator -= SCROLL_PAGE_STEP;
-            if state.page + 1 < count {
-                state.page += 1;
-                handled = true;
-            } else {
-                state.scroll_accumulator = 0.0;
-                break;
-            }
+        // A gesture flips at most one page; the latch clears after a short
+        // silence so a long swipe cannot skip several pages.
+        if state.scroll_latch {
+            drop(state);
+            self.schedule_scroll_reset(generation);
+            return true;
         }
-        while state.scroll_accumulator <= -SCROLL_PAGE_STEP {
-            state.scroll_accumulator += SCROLL_PAGE_STEP;
-            if state.page > 0 {
-                state.page -= 1;
-                handled = true;
-            } else {
-                state.scroll_accumulator = 0.0;
-                break;
-            }
+
+        state.scroll_accumulator += delta;
+        if state.scroll_accumulator.abs() < SCROLL_PAGE_THRESHOLD {
+            drop(state);
+            self.schedule_scroll_reset(generation);
+            return true;
+        }
+
+        let direction = if state.scroll_accumulator > 0.0 {
+            1
+        } else {
+            -1
+        };
+        let page_count = state.page_count();
+        let next = (state.page as i64 + direction).clamp(0, page_count as i64 - 1) as usize;
+        state.scroll_accumulator = 0.0;
+
+        let mut changed = false;
+        if next != state.page {
+            state.page = next;
+            state.scroll_latch = true;
+            changed = true;
         }
         drop(state);
 
-        if handled {
+        if changed {
             self.ensure_tick();
+            self.schedule_scroll_reset(generation);
         }
-        handled
+        changed
+    }
+
+    fn schedule_scroll_reset(&self, generation: u64) {
+        let grid = self.clone();
+        glib::timeout_add_local_once(SCROLL_IDLE_RESET, move || {
+            let mut state = grid.imp().state.borrow_mut();
+            if state.scroll_generation == generation {
+                state.scroll_latch = false;
+                state.scroll_accumulator = 0.0;
+            }
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -1099,6 +1137,8 @@ impl PodiumGrid {
             target: Some(index),
             merge: None,
             merge_since: None,
+            flip_side: None,
+            flip_since: None,
         });
         drop(state);
         self.queue_draw();
@@ -1191,19 +1231,32 @@ impl PodiumGrid {
 
     fn update_main_drag_target(&self, drag: &mut Drag) {
         let width = f64::from(self.width());
-        if width <= 1.0 {
+        let height = f64::from(self.height());
+        if width <= 1.0 || height <= 1.0 {
             return;
         }
-        let state = self.imp().state.borrow();
-        let metrics = metrics(width, f64::from(self.height()), state.spec);
+        let mut state = self.imp().state.borrow_mut();
+        let metrics = metrics(width, height, state.spec);
         let page = state.page;
-        let page_start = page * state.per_page();
-        let page_end = (page_start + state.per_page()).min(state.visible.len());
+        let per_page = state.per_page();
+        let page_start = page * per_page;
+        let page_end = (page_start + per_page).min(state.visible.len());
+        let grid_right = metrics.origin_x
+            + f64::from(state.spec.columns) * (metrics.cell_w + metrics.gap_x)
+            - metrics.gap_x;
 
-        let target = hit_test(&metrics, state.spec, drag.current.0, drag.current.1)
-            .map(|offset| page_start + offset)
-            .filter(|index| *index < page_end)
-            .filter(|index| *index != drag.index);
+        // Points beyond the cell area at either side snap to the first/last
+        // cell of the page, so dropping right after an edge flip has a target.
+        let target = if drag.current.0 <= metrics.origin_x {
+            (page_end > page_start).then_some(page_start)
+        } else if drag.current.0 >= grid_right {
+            (page_end > page_start).then_some(page_end - 1)
+        } else {
+            hit_test(&metrics, state.spec, drag.current.0, drag.current.1)
+                .map(|offset| page_start + offset)
+                .filter(|index| *index < page_end)
+        }
+        .filter(|index| *index != drag.index);
 
         let target_is_droppable = target
             .and_then(|index| state.visible.get(index))
@@ -1225,6 +1278,48 @@ impl PodiumGrid {
         } else {
             drag.merge = None;
             drag.merge_since = None;
+        }
+
+        // Holding the pointer at the window edge flips one page every
+        // DRAG_EDGE_FLIP_INTERVAL, like LaunchNext's auto page flip.
+        let side = if drag.current.0 <= DRAG_EDGE_MARGIN {
+            Some(-1)
+        } else if drag.current.0 >= width - DRAG_EDGE_MARGIN {
+            Some(1)
+        } else {
+            None
+        };
+        if side != drag.flip_side {
+            drag.flip_side = side;
+            drag.flip_since = side.map(|_| Instant::now());
+        }
+
+        let flip_due = drag
+            .flip_since
+            .is_some_and(|since| since.elapsed() >= DRAG_EDGE_FLIP_INTERVAL);
+        if let (Some(direction), true) = (side, flip_due) {
+            let page_count = state.page_count();
+            let next =
+                (state.page as i64 + i64::from(direction)).clamp(0, page_count as i64 - 1) as usize;
+            if next != state.page {
+                state.page = next;
+                drag.flip_since = Some(Instant::now());
+                drag.merge = None;
+                drag.merge_since = None;
+
+                let start = next * per_page;
+                let end = (start + per_page).min(state.visible.len());
+                drag.target = if direction > 0 {
+                    end.checked_sub(1)
+                } else {
+                    Some(start)
+                }
+                .filter(|index| *index != drag.index && *index < state.visible.len());
+
+                drop(state);
+                self.ensure_tick();
+                self.queue_draw();
+            }
         }
     }
 

@@ -383,9 +383,16 @@ M3 的两个实现细节：
 一闪而过。全屏模式改用 Escape / 关闭按钮 / `podium toggle` 隐藏。另外要求焦点至少保持 400ms
 才允许触发隐藏，避免合成器配图过程中的抖动。
 
+**翻页与跨页拖拽（2026-12-04）**：按 LaunchNext 的交互对齐——
+- 滚动：一次手势最多翻一页。GTK 没有 NSEvent 的 phase，所以用「累积 + 150ms 静默重置」近似
+  手势边界；超过阈值（0.5 个单位）翻一页并上锁，静默后解锁。LaunchNext 的阈值是页面宽度的
+  15%、速度阈值 30，GTK 的 delta 单位不同，直接照搬数值没有意义。
+- 拖拽：指针停在窗口边缘 15pt 内，每隔 0.8s 翻一页（对应 LaunchNext 的 `edgeFlipMargin` /
+  `autoFlipInterval`），翻页后目标格自动落在新页的首/末格；跨页松手用全局索引提交移动。
+
 **未实现（按下一步顺序）**：
 
-1. 跨页拖拽（拖到边缘翻页）、文件夹内跨页拖拽
+1. 文件夹面板内的跨页拖拽
 2. 壁纸背景 + 模糊、文件夹背景快照（`gsk_renderer_render_texture`）
 3. GlobalShortcuts portal 自动注册（当前用合成器 keybind 调 `podium toggle`，见 docs/hotkey.md）
 4. 图标缓存落盘、pinyin 搜索、打包
