@@ -32,6 +32,20 @@ const SPRING_DAMPING: f64 = 28.0;
 /// folder instead of reordering.
 const MERGE_DWELL: Duration = Duration::from_millis(450);
 
+// Geometry copied from LaunchNext's grid: 72 pt icons, 11 pt labels with an
+// 8 pt line box, 6 pt between icon and label, 20/14 cell spacing.
+const ICON_SIZE: f64 = 72.0;
+const LABEL_FONT_PT: f64 = 11.0;
+const LABEL_HEIGHT: f64 = LABEL_FONT_PT + 8.0;
+const LABEL_SPACING: f64 = 6.0;
+const COLUMN_SPACING: f64 = 20.0;
+const ROW_SPACING: f64 = 14.0;
+const GRID_INSET_TOP: f64 = 8.0;
+const GRID_INSET_BOTTOM: f64 = 56.0;
+const GRID_INSET_HORIZONTAL_RATIO: f64 = 0.04;
+const FOLDER_COLUMN_SPACING: f64 = 22.0;
+const FOLDER_ROW_SPACING: f64 = 18.0;
+
 /// Folders show fewer, smaller icons than the main grid.
 const FOLDER_SPEC: GridSpec = GridSpec {
     columns: 5,
@@ -82,35 +96,35 @@ pub struct Metrics {
     pub origin_y: f64,
     pub cell_w: f64,
     pub cell_h: f64,
+    pub gap_x: f64,
+    pub gap_y: f64,
     pub icon: f64,
 }
 
 pub fn metrics(width: f64, height: f64, spec: GridSpec) -> Metrics {
-    let left = (width * 0.06).clamp(32.0, 96.0);
-    let top = (height * 0.055).clamp(20.0, 72.0);
-    let bottom = 72.0;
-    metrics_in(
-        &Rect {
-            x: left,
-            y: top,
-            w: (width - 2.0 * left).max(1.0),
-            h: (height - top - bottom).max(1.0),
-        },
-        spec,
-        0.58,
-    )
+    let horizontal = (width * GRID_INSET_HORIZONTAL_RATIO).min(120.0);
+    let area = Rect {
+        x: horizontal,
+        y: GRID_INSET_TOP,
+        w: (width - 2.0 * horizontal).max(1.0),
+        h: (height - GRID_INSET_TOP - GRID_INSET_BOTTOM).max(1.0),
+    };
+    metrics_in(&area, spec, COLUMN_SPACING, ROW_SPACING, ICON_SIZE)
 }
 
-fn metrics_in(area: &Rect, spec: GridSpec, icon_ratio: f64) -> Metrics {
-    let cell_w = area.w / f64::from(spec.columns.max(1));
-    let cell_h = area.h / f64::from(spec.rows.max(1));
-    let icon = (cell_w.min(cell_h) * icon_ratio).clamp(40.0, 112.0);
+fn metrics_in(area: &Rect, spec: GridSpec, gap_x: f64, gap_y: f64, icon: f64) -> Metrics {
+    let columns = f64::from(spec.columns.max(1));
+    let rows = f64::from(spec.rows.max(1));
+    let cell_w = ((area.w - gap_x * (columns - 1.0)) / columns).max(1.0);
+    let cell_h = ((area.h - gap_y * (rows - 1.0)) / rows).max(1.0);
     Metrics {
         origin_x: area.x,
         origin_y: area.y,
         cell_w,
         cell_h,
-        icon,
+        gap_x,
+        gap_y,
+        icon: icon.min(cell_w).min(cell_h),
     }
 }
 
@@ -119,8 +133,8 @@ pub fn cell_rect(metrics: &Metrics, spec: GridSpec, index_in_page: usize) -> Rec
     let row = index_in_page / columns;
     let column = index_in_page % columns;
     Rect {
-        x: metrics.origin_x + column as f64 * metrics.cell_w,
-        y: metrics.origin_y + row as f64 * metrics.cell_h,
+        x: metrics.origin_x + column as f64 * (metrics.cell_w + metrics.gap_x),
+        y: metrics.origin_y + row as f64 * (metrics.cell_h + metrics.gap_y),
         w: metrics.cell_w,
         h: metrics.cell_h,
     }
@@ -130,9 +144,17 @@ pub fn hit_test(metrics: &Metrics, spec: GridSpec, x: f64, y: f64) -> Option<usi
     if x < metrics.origin_x || y < metrics.origin_y {
         return None;
     }
-    let column = ((x - metrics.origin_x) / metrics.cell_w).floor();
-    let row = ((y - metrics.origin_y) / metrics.cell_h).floor();
+    let column_position = (x - metrics.origin_x) / (metrics.cell_w + metrics.gap_x);
+    let row_position = (y - metrics.origin_y) / (metrics.cell_h + metrics.gap_y);
+    let column = column_position.floor();
+    let row = row_position.floor();
     if column < 0.0 || row < 0.0 {
+        return None;
+    }
+    // Clicks in the gap between cells do not hit anything.
+    if (column_position - column) * (metrics.cell_w + metrics.gap_x) > metrics.cell_w
+        || (row_position - row) * (metrics.cell_h + metrics.gap_y) > metrics.cell_h
+    {
         return None;
     }
     let column = column as usize;
@@ -160,7 +182,13 @@ fn panel_rect(width: f64, height: f64) -> Rect {
 
 fn folder_metrics(panel: &Rect) -> Metrics {
     let area = panel.inset(36.0, 68.0, 52.0);
-    metrics_in(&area, FOLDER_SPEC, 0.62)
+    metrics_in(
+        &area,
+        FOLDER_SPEC,
+        FOLDER_COLUMN_SPACING,
+        FOLDER_ROW_SPACING,
+        ICON_SIZE,
+    )
 }
 
 /// Order the items as they should be drawn while dragging: the dragged item is
@@ -1173,9 +1201,9 @@ impl PodiumGrid {
         selected: bool,
     ) {
         let icon_size = metrics.icon;
-        let content_height = icon_size + 8.0 + 38.0;
+        let content_height = icon_size + LABEL_SPACING + LABEL_HEIGHT;
         let icon_x = rect.x + (rect.w - icon_size) / 2.0;
-        let icon_y = rect.y + (rect.h - content_height) / 2.0 + 6.0;
+        let icon_y = rect.y + (rect.h - content_height) / 2.0;
 
         if hovered || selected {
             let alpha = if selected { 0.16 } else { 0.08 };
@@ -1236,10 +1264,13 @@ impl PodiumGrid {
             return;
         }
 
-        let layout = self.label_layout(name, rect.w - 20.0);
-        let (text_width, _) = layout.pixel_size();
-        let x = rect.x + (rect.w - f64::from(text_width)) / 2.0;
-        let y = icon_y + icon_size + 6.0;
+        // The layout width is the cell minus 4 pt on each side, exactly like
+        // LaunchNext's label frame. Centring the text inside that width (via
+        // Pango alignment) keeps it under the icon; do not centre again with
+        // pixel_size(), that shifts the label to the right.
+        let layout = self.label_layout(name, rect.w - 8.0);
+        let x = rect.x + 4.0;
+        let y = icon_y + icon_size + LABEL_SPACING;
         let color = if matches!(item, ResolvedItem::Missing(_)) {
             gdk::RGBA::new(1.0, 1.0, 1.0, 0.42)
         } else {
@@ -1347,7 +1378,8 @@ impl PodiumGrid {
             let rect = cell_rect(metrics, state.spec, offset);
             let icon_size = metrics.icon;
             let icon_x = rect.x + (rect.w - icon_size) / 2.0;
-            let icon_y = rect.y + (rect.h - icon_size - 46.0) / 2.0 + 6.0;
+            let content_height = icon_size + LABEL_SPACING + LABEL_HEIGHT;
+            let icon_y = rect.y + (rect.h - content_height) / 2.0;
             draw_rounded_rect(
                 snapshot,
                 &Rect {
@@ -1414,22 +1446,20 @@ impl PodiumGrid {
         layout.set_width(width * pango::SCALE);
         if width < 0 {
             layout.set_ellipsize(pango::EllipsizeMode::None);
+        } else {
+            layout.set_ellipsize(pango::EllipsizeMode::End);
         }
         layout.set_wrap(if width < 0 {
             pango::WrapMode::Char
         } else {
             pango::WrapMode::WordChar
         });
-        if width >= 0 {
-            layout.set_ellipsize(pango::EllipsizeMode::End);
-        }
-        layout.set_height(if title { -1 } else { -2 });
+        // A single line, like LaunchNext (isWrapped = false).
+        layout.set_height(-1);
         layout.set_alignment(pango::Alignment::Center);
         layout.set_auto_dir(true);
-        if title {
-            let font = pango::FontDescription::from_string("Sans 15");
-            layout.set_font_description(Some(&font));
-        }
+        let font = pango::FontDescription::from_string(if title { "Sans 15" } else { "Sans 11" });
+        layout.set_font_description(Some(&font));
 
         self.imp().labels.borrow_mut().insert(key, layout.clone());
         layout

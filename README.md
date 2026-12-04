@@ -78,6 +78,7 @@ cargo run -p podium -- layout
 | `PODIUM_DEBUG=1` | print overlay mode, grid size, page changes to stderr |
 | `PODIUM_NO_AUTO_HIDE=1` | keep the overlay open when it loses focus (test environments) |
 | `PODIUM_SCREENSHOT=/tmp/podium.png` | render the window to a PNG after showing and exit |
+| `PODIUM_OPEN_FOLDER=<index>` | open the folder at that top-level index on startup (visual checks) |
 
 ## Layout
 

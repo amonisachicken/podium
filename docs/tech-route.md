@@ -362,6 +362,10 @@ JSON 原子写与 schema 拒绝、`podium scan | head` 不 panic。
 面板（5×3 分页、Esc/点击面板外关闭）、每次改动立即落盘；core 增加 `move_item` /
 `merge_into_folder` / `add_to_folder`。
 
+网格几何按 LaunchNext 对齐：72pt 图标、11pt 标签（行高 = 字号 + 8）、图标与标签间距 6pt、
+单元格间距 20/14、标签宽度 = 单元格 − 8 且单行截断。之前的标签偏移是「Pango 已按布局宽度居中，
+又用 `pixel_size()` 二次居中」造成的，现在只靠布局宽度居中。
+
 M3 的两个实现细节：
 
 - 拖动中"空位"的索引要按 `merge ? 原索引 : 目标索引` 计算——否则重排后会用错位把相邻图标

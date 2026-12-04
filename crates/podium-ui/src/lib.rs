@@ -285,6 +285,14 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     let resolved = resolve(&state.layout.borrow(), &state.snapshot, spec);
     grid.set_data(resolved.items.clone(), entries, spec, icons);
 
+    // Development aid: open a folder at startup for visual checks.
+    if let Ok(value) = std::env::var("PODIUM_OPEN_FOLDER")
+        && let Ok(index) = value.parse::<usize>()
+        && let Some(podium_core::ResolvedItem::Folder(folder)) = resolved.items.get(index)
+    {
+        grid.open_folder(folder);
+    }
+
     let launchers: Rc<HashMap<String, gio::AppInfo>> = Rc::new(
         gio::AppInfo::all()
             .into_iter()
