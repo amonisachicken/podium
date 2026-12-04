@@ -19,7 +19,7 @@ podium 自己**不抓键盘**：由合成器或桌面把快捷键映射到 `podi
 单实例由 `GtkApplication`（D-Bus 名 `dev.podium.Podium`）保证，不需要 pid 文件或锁。
 
 > 如果按 [install.md](install.md) 做用户级安装，`~/.local/bin` 可能不在 `PATH` 里；自定义快捷键的
-> 命令请写绝对路径，例如 `/home/你的用户名/.local/bin/podium-launcher toggle`。
+> 命令请写绝对路径，例如 `/home/你的用户名/.local/bin/podium-launcher toggle`；系统包安装时把路径换成 `/usr/bin/podium-launcher`。
 
 ## 绑定示例
 
@@ -65,7 +65,7 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-ExecStart=/usr/bin/podium-launcher service
+ExecStart=%h/.local/bin/podium-launcher service
 Restart=on-failure
 
 [Install]

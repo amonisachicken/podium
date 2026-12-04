@@ -194,6 +194,6 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 3. ~~Folders and drag & drop~~ (done, including rename/delete, in-folder reordering, dragging out and cross-page drag in the main grid).
 4. ~~Wallpaper blur + folder glass backdrop~~ (done: GPU `GskBlurNode` for the wallpaper, the same texture behind a rounded clip for the folder panel).
 5. ~~Settings file~~ (done: `settings.toml` with every tuned constant).
-6. ~~Pinyin search~~ (done), ~~application menu + Chinese i18n~~ (done); multi-monitor and packaging (Flatpak, AUR, deb) remain.
+6. ~~Pinyin search~~ (done), ~~application menu + Chinese i18n~~ (done), ~~GitHub release + curl installer~~ (done); multi-monitor, AUR (registration paused), Flatpak and deb/rpm remain.
 
 See [docs/tech-route.md](docs/tech-route.md) for the reasoning behind these choices.
