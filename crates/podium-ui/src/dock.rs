@@ -5,10 +5,14 @@
 //! icon live.
 
 use gtk::gio;
+use gtk::glib::prelude::ToVariant;
 use gtk::prelude::SettingsExtManual;
 
 const SCHEMA: &str = "io.elementary.dock";
 const LAUNCHERS: &str = "launchers";
+const DBUS_NAME: &str = "io.elementary.dock";
+const DBUS_PATH: &str = "/io/elementary/dock";
+const DBUS_INTERFACE: &str = "io.elementary.dock.items";
 
 #[derive(Clone, Debug)]
 pub struct Dock {
@@ -31,8 +35,15 @@ impl Dock {
         self.launchers().iter().any(|id| id == desktop_id)
     }
 
-    /// Appends the desktop ID to `launchers` if it is not already there.
+    /// Pins the desktop ID. The running dock only reads `launchers` at startup
+    /// and does not watch the key, so the live `AddLauncher` D-Bus call is
+    /// preferred; writing GSettings is the fallback for when the dock is not
+    /// running (the next start picks it up).
     pub fn pin(&self, desktop_id: &str) -> Result<(), String> {
+        if add_launcher_via_dbus(desktop_id).is_ok() {
+            return Ok(());
+        }
+
         let mut launchers = self.launchers();
         if push_launcher(&mut launchers, desktop_id) {
             self.settings
@@ -49,6 +60,22 @@ impl Dock {
             .map(|launcher| launcher.to_string())
             .collect()
     }
+}
+
+fn add_launcher_via_dbus(desktop_id: &str) -> Result<(), gtk::glib::Error> {
+    let connection = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>)?;
+    connection.call_sync(
+        Some(DBUS_NAME),
+        DBUS_PATH,
+        DBUS_INTERFACE,
+        "AddLauncher",
+        Some(&(desktop_id,).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        2000,
+        None::<&gio::Cancellable>,
+    )?;
+    Ok(())
 }
 
 /// Adds the ID at the end unless it is already pinned. Returns whether the

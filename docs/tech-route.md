@@ -461,12 +461,26 @@ CSS 解析错误会通过 `connect_parsing_error` 打印。搜索文字用 `#fff
 `text`/`placeholder`/`selection` 子节点，之前文字仍是主题的深色，只有显示层 provider 能盖住。
 
 **Pantheon dock 集成（2026-12-04）**：原 Plank 集成已归档到 `docs/archive/plank.rs`（Plank 只支持
-X11，留给以后的 podium-x11）。现在对接 elementary OS 8 / Pantheon 的 Wayland 版 dock：它的固定
-项就是 GSettings schema `io.elementary.dock` 的 `launchers` 字符串数组，元素是 desktop ID
-（如 `firefox.desktop`、`Alacritty.desktop`）。检测到 schema 后，应用右键菜单显示
-"Keep in Dock"，点击把 `AppEntry.id` 追加到该数组（已存在则跳过），dock 监听 GSettings 会即时
-显示新图标；不做取消固定。验证时用 `GSETTINGS_BACKEND=keyfile XDG_CONFIG_HOME=/tmp/...` 跑
-真实 pin 流程，避免写入用户当前 dock 的 dconf。
+X11，留给以后的 podium-x11）。现在对接 elementary OS 8 / Pantheon 的 Wayland 版 dock。
+
+关键点：dock 的 `AppSystem.load()` 只在**启动时**读一次 GSettings `io.elementary.dock` 的
+`launchers`，之后并不监听该键，而且它自己的 `save_pinned` 会用内存模型覆盖这个键。所以直接写
+GSettings 不会让运行中的 dock 更新，还会被下一次保存抹掉。正确做法是调用 dock 暴露的 D-Bus：
+
+```
+bus name:  io.elementary.dock
+path:      /io/elementary/dock
+interface: io.elementary.dock.items
+method:    AddLauncher(s desktop_id)   # Vala 的 add_launcher 在总线上是 CamelCase
+```
+
+podium 右键菜单的 "Keep in Dock" 先走 `AddLauncher`（dock 即时加入图标并自己持久化
+`launchers`）；只有 D-Bus 不可用（dock 没运行）时才回退到直接写 GSettings，等 dock 下次启动
+读取。检测仍以 schema `io.elementary.dock` 为准；不做取消固定。
+
+排障记录：最初只写 GSettings，用户固定多个应用后 dock 无变化——正是因为 dock 不监听该键。
+用临时 `.desktop` 走 D-Bus 验证：调用返回空、dock 随后把 `launchers` 重写为包含测试 ID 的列表，
+确认图标是实时加入的。
 
 **首尾页的回弹（2026-12-04）**：触摸板滑到第一页再往左 / 最后一页再往右时，位置允许越过边界
 `EDGE_OVERSHOOT = 0.07` 页，超出部分按 `EDGE_RESISTANCE = 0.32` 衰减，松手后弹回边界；滚轮在
