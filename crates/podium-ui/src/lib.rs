@@ -32,6 +32,7 @@ use podium_core::{
     AppEntry, DesktopId, GridSpec, Layout, ScanOptions, ScanSnapshot, Scanner, XdgPaths,
     layout_path, resolve, save,
 };
+use podium_platform::SessionInfo;
 
 use grid::{GridChange, PodiumGrid};
 use icons::IconCache;
@@ -45,6 +46,11 @@ const MIN_VISIBLE: Duration = Duration::from_millis(600);
 /// mapped fullscreen window can receive and lose focus while the compositor is
 /// still settling; without this guard the launcher would flash and disappear.
 const MIN_ACTIVE: Duration = Duration::from_millis(400);
+
+/// Bottom inset reserved for the elementary/Pantheon dock. This is the
+/// largest sensible dock height (icon size 64 plus padding/shadow); reserving it
+/// keeps the page dots above the dock even if the dock grows.
+const PANTHEON_DOCK_RESERVE: i32 = 120;
 
 const CSS: &str = r"
 window,
@@ -456,7 +462,8 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     window.add_css_class("podium-overlay");
 
     // Must happen before the window is realized.
-    let mode = setup_overlay(&window);
+    let (mode, dock_reserve) = setup_overlay(&window);
+    debug(&format!("dock reserve: {dock_reserve:?}"));
     state.overlay_mode.set(mode);
     debug(&format!("overlay mode: {mode:?}"));
     debug(&format!("language: {:?}", state.messages.language()));
@@ -548,6 +555,9 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     grid.set_settings(state.settings.clone());
     grid.set_messages(state.messages);
     grid.set_started(state.started);
+    if let Some(reserve) = dock_reserve {
+        grid.set_margin_bottom(reserve);
+    }
     grid.set_margin_start(8);
     grid.set_margin_end(8);
 
@@ -888,14 +898,16 @@ fn connect_keyboard(window: &gtk::ApplicationWindow, search: &gtk::Entry, grid: 
 }
 
 fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
-    // Focus-loss auto-hide only makes sense when the compositor guarantees an
-    // exclusive keyboard grab (layer shell). With the fullscreen fallback the
-    // focus hand-off is unreliable (the window can lose focus right after being
-    // mapped, or when the pointer is over another window), which made the
-    // launcher flash and disappear when started from a terminal.
+    // Focus-loss auto-hide is reliable with an exclusive keyboard grab (layer
+    // shell) and on Pantheon, where a normal window loses focus when the dock
+    // is used. The fullscreen fallback still disables it: its focus hand-off is
+    // unreliable and made the launcher flash when started from a terminal.
     let force_keep_open = std::env::var_os("PODIUM_NO_AUTO_HIDE").is_some();
-    let layer_shell = state.overlay_mode.get() == OverlayMode::LayerShell;
-    if force_keep_open || !layer_shell {
+    let auto_hide = matches!(
+        state.overlay_mode.get(),
+        OverlayMode::LayerShell | OverlayMode::Pantheon
+    );
+    if force_keep_open || !auto_hide {
         debug("focus-loss auto-hide disabled for this overlay mode");
         let close_state = Rc::clone(state);
         window.connect_close_request(move |window| {
@@ -983,7 +995,7 @@ fn launch(entry: &AppEntry, launchers: &HashMap<String, gio::AppInfo>) {
 }
 
 #[cfg(all(feature = "layer-shell", target_os = "linux"))]
-fn setup_overlay(window: &gtk::ApplicationWindow) -> OverlayMode {
+fn setup_overlay(window: &gtk::ApplicationWindow) -> (OverlayMode, Option<i32>) {
     use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
     if gtk4_layer_shell::is_supported() {
@@ -995,16 +1007,58 @@ fn setup_overlay(window: &gtk::ApplicationWindow) -> OverlayMode {
         }
         window.set_exclusive_zone(-1);
         window.set_keyboard_mode(KeyboardMode::Exclusive);
-        return OverlayMode::LayerShell;
+        return (OverlayMode::LayerShell, None);
     }
-    window.fullscreen();
-    OverlayMode::Fullscreen
+    fallback_overlay(window)
 }
 
 #[cfg(not(all(feature = "layer-shell", target_os = "linux")))]
-fn setup_overlay(window: &gtk::ApplicationWindow) -> OverlayMode {
-    window.fullscreen();
-    OverlayMode::Fullscreen
+fn setup_overlay(window: &gtk::ApplicationWindow) -> (OverlayMode, Option<i32>) {
+    fallback_overlay(window)
+}
+
+/// Overlay without layer-shell. On Pantheon with an always-visible dock we use
+/// a normal monitor-sized toplevel: Gala keeps the dock above it, so the
+/// blurred backdrop extends under the dock instead of covering it. Other
+/// sessions keep the fullscreen fallback.
+fn fallback_overlay(window: &gtk::ApplicationWindow) -> (OverlayMode, Option<i32>) {
+    let Some(reserve) = pantheon_dock_reserve() else {
+        window.fullscreen();
+        return (OverlayMode::Fullscreen, None);
+    };
+    if let Some((width, height)) = primary_monitor_size() {
+        window.set_default_size(width, height);
+    }
+    (OverlayMode::Pantheon, Some(reserve))
+}
+
+/// Bottom space to reserve for the Pantheon dock, or `None` when the current
+/// session should use another overlay strategy. Used by the launcher and by
+/// `podium-launcher doctor`.
+pub fn pantheon_dock_reserve() -> Option<i32> {
+    let session = SessionInfo::detect();
+    if !session
+        .desktops
+        .iter()
+        .any(|desktop| desktop.eq_ignore_ascii_case("Pantheon"))
+    {
+        return None;
+    }
+    let source = gio::SettingsSchemaSource::default()?;
+    let schema = source.lookup("io.elementary.dock", true)?;
+    let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+    (settings.string("autohide-mode").as_str() == "never").then_some(PANTHEON_DOCK_RESERVE)
+}
+
+fn primary_monitor_size() -> Option<(i32, i32)> {
+    let display = gdk::Display::default()?;
+    let monitor = display
+        .monitors()
+        .item(0)?
+        .downcast::<gdk::Monitor>()
+        .ok()?;
+    let geometry = monitor.geometry();
+    Some((geometry.width(), geometry.height()))
 }
 
 /// How the overlay surface was created.
@@ -1015,6 +1069,7 @@ fn setup_overlay(window: &gtk::ApplicationWindow) -> OverlayMode {
 )]
 enum OverlayMode {
     LayerShell,
+    Pantheon,
     Fullscreen,
 }
 

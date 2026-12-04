@@ -54,6 +54,11 @@
   </screenshots>
 
   <releases>
+    <release version="0.1.2" date="2026-12-04">
+      <description>
+        <p>Keep the Pantheon dock visible above the launcher and reserve space for it when the dock is set to never hide.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-04">
       <description>
         <p>Report the real overlay mode in `podium-launcher doctor` when the binary was built without layer-shell.</p>

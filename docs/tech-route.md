@@ -539,6 +539,13 @@ dark 样式和文件夹菜单共用 `menu_popover`。
 隐藏窗口时搜索框清空、文件夹立即收起（关闭动画在隐藏后无法继续），保证下次打开从主网格刷新。
 `PODIUM_DEBUG` 会打印 `refresh: N apps (M new)`。
 
+**Pantheon dock 预留（2026-12-04）**：只在 Pantheon 且 `io.elementary.dock autohide-mode=never`
+时启用。Gala 会把 fullscreen 窗口叠在 dock 之上；改用一个 **monitor 尺寸的普通无边框窗口** 后，
+dock 保持在窗口上方，模糊背景可以铺到 dock 下面。网格底部预留固定 `120px`（按最大 dock 尺寸），
+页面圆点/文件夹面板随网格高度上移。该模式下重新启用焦点丢失自动隐藏：点击 dock 应用后启动台自动
+关闭。条件不满足时保持原全屏逻辑（dock 会被盖住）。该条件在启动时读取，修改 dock 的
+`autohide-mode` 后需要重启启动台。多显示器暂按主屏处理。
+
 **未实现（按下一步顺序）**：
 
 1. 多显示器：在指针所在屏打开，每屏独立网格（目前只按主屏计算、窗口只开在主屏）

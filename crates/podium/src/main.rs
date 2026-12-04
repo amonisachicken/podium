@@ -186,7 +186,15 @@ fn run_doctor() -> Result<ExitCode> {
     let mut out = String::new();
     let _ = writeln!(out, "Podium {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "gtk: {}", podium_ui::gtk_version());
-    let overlay = if podium_ui::layer_shell_compiled() {
+    let pantheon = session
+        .desktops
+        .iter()
+        .any(|desktop| desktop.eq_ignore_ascii_case("Pantheon"));
+    let overlay = if let Some(reserve) = podium_ui::pantheon_dock_reserve() {
+        format!("Pantheon windowed (dock reserve {reserve}px)")
+    } else if pantheon {
+        "Fullscreen (Pantheon dock autohides or is unavailable)".to_owned()
+    } else if podium_ui::layer_shell_compiled() {
         format!("{:?}", session.overlay_strategy())
     } else {
         "Fullscreen (layer-shell feature not compiled)".to_owned()
