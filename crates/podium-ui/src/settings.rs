@@ -20,6 +20,7 @@ pub struct Settings {
     pub drag: DragSettings,
     pub search: SearchSettings,
     pub wallpaper: WallpaperSettings,
+    pub window: WindowSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +73,14 @@ pub struct SearchSettings {
     pub width: i32,
     pub height: i32,
     pub radius: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowSettings {
+    /// Empty strip at the bottom of the launcher, in logical pixels. It keeps
+    /// the page dots clear of the edge and clicking it hides the launcher.
+    pub bottom_inset: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,6 +139,12 @@ impl Default for SearchSettings {
             height: 40,
             radius: 16.0,
         }
+    }
+}
+
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self { bottom_inset: 120 }
     }
 }
 
@@ -192,6 +207,7 @@ impl Settings {
         settings.search.radius = settings.search.radius.clamp(0.0, 48.0);
         settings.wallpaper.blur_radius = settings.wallpaper.blur_radius.clamp(0.0, 400.0);
         settings.wallpaper.scrim_alpha = settings.wallpaper.scrim_alpha.clamp(0.0, 1.0);
+        settings.window.bottom_inset = settings.window.bottom_inset.clamp(0, 600);
         settings
     }
 }
@@ -229,6 +245,7 @@ mod tests {
         assert_eq!(settings.drag.edge_flip_ms, 800);
         assert_eq!(settings.search.width, 420);
         assert_eq!(settings.wallpaper.blur_radius, 64.0);
+        assert_eq!(settings.window.bottom_inset, 120);
     }
 
     #[test]
@@ -255,6 +272,10 @@ mod tests {
         assert_eq!(settings.animation.page_convergence, 0.6);
         assert_eq!(settings.search.width, 200);
         assert_eq!(settings.wallpaper.blur_radius, 0.0);
+        let settings = toml::from_str::<Settings>("[window]\nbottom_inset = 999\n")
+            .expect("parse")
+            .sanitized();
+        assert_eq!(settings.window.bottom_inset, 600);
     }
 
     #[test]

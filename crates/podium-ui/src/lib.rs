@@ -46,10 +46,6 @@ const MIN_VISIBLE: Duration = Duration::from_millis(600);
 /// still settling; without this guard the launcher would flash and disappear.
 const MIN_ACTIVE: Duration = Duration::from_millis(400);
 
-/// Empty strip at the bottom of the launcher. It keeps the page dots clear of
-/// the edge and doubles as a click target that returns to the desktop.
-const BOTTOM_RETURN_INSET: i32 = 120;
-
 const CSS: &str = r"
 window,
 window.background,
@@ -552,7 +548,11 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     grid.set_settings(state.settings.clone());
     grid.set_messages(state.messages);
     grid.set_started(state.started);
-    grid.set_margin_bottom(BOTTOM_RETURN_INSET);
+    grid.set_margin_bottom(state.settings.window.bottom_inset);
+    debug(&format!(
+        "bottom inset: {}px",
+        state.settings.window.bottom_inset
+    ));
     grid.set_margin_start(8);
     grid.set_margin_end(8);
 
@@ -906,7 +906,8 @@ fn connect_bottom_return(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
         let Some((_, y)) = event.position() else {
             return glib::Propagation::Proceed;
         };
-        if y < f64::from(window_for_event.height()) - f64::from(BOTTOM_RETURN_INSET) {
+        let inset = f64::from(state.settings.window.bottom_inset);
+        if y < f64::from(window_for_event.height()) - inset {
             return glib::Propagation::Proceed;
         }
         debug("bottom strip clicked, hiding");

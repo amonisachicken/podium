@@ -56,7 +56,7 @@
   <releases>
     <release version="0.1.2" date="2026-12-04">
       <description>
-        <p>Add a 120 px empty bottom strip that returns to the desktop when clicked.</p>
+        <p>Add a configurable empty bottom strip that returns to the desktop when clicked (120 px by default).</p>
       </description>
     </release>
     <release version="0.1.1" date="2026-12-04">

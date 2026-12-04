@@ -114,6 +114,9 @@ radius = 16.0
 [wallpaper]
 blur_radius = 64.0
 scrim_alpha = 0.55
+
+[window]
+bottom_inset = 120       # empty click-to-return strip at the bottom (logical px)
 ```
 
 ## Run
