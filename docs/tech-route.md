@@ -499,6 +499,17 @@ podium 右键菜单的 "Keep in Dock" 先走 `AddLauncher`（dock 即时加入�
 边缘翻页、搜索栏尺寸与圆角、壁纸模糊半径与遮罩。首次运行自动生成默认文件；解析失败回退默认并
 打印错误；数值统一 clamp 到安全范围，避免手滑把启动台弄坏。`podium doctor` 会打印路径和是否存在。
 
+**应用右键菜单与搜索右键（2026-12-04）**：主网格和搜索结果的右键都走同一个
+`handle_secondary_click` → `show_app_menu`：Open（走 on_activate，和左键一致）、Show in Files
+（`gio::File::for_path(parent)` + `AppInfo::launch_default_for_uri`）、Copy Launch Command
+（`exec_args` 做 shell quoting 后写剪贴板）、以及检测到 dock 时的 Keep in Dock。Popover 的
+dark 样式和文件夹菜单共用 `menu_popover`。
+
+**简单 i18n（2026-12-04）**：`i18n.rs` 提供 `Language`（English/Chinese）和 `Messages` 文案表；
+语言从 `LocaleChain`（LANGUAGE/LC_ALL/LC_MESSAGES/LANG）判断，`PODIUM_LANG` 可强制覆盖。已翻译
+搜索占位符、文件夹/应用菜单、重命名对话框、默认文件夹名（新建时写入「新建文件夹」而非
+"New Folder"）。`Messages` 在启动时加载，传给网格和对话框；测试覆盖语言判断和文案差异。
+
 **未实现（按下一步顺序）**：
 
 1. 多显示器：在指针所在屏打开，每屏独立网格（目前只按主屏计算、窗口只开在主屏）

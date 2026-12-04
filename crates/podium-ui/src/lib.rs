@@ -13,6 +13,7 @@
 
 mod dock;
 mod grid;
+mod i18n;
 mod icons;
 mod search;
 mod settings;
@@ -95,6 +96,7 @@ struct UiState {
     wallpaper_faded: Cell<bool>,
     layout: RefCell<Layout>,
     settings: settings::Settings,
+    messages: i18n::Messages,
     snapshot: ScanSnapshot,
     spec: Cell<GridSpec>,
     layout_path: PathBuf,
@@ -111,6 +113,7 @@ struct UiState {
 pub fn run(layout: Layout, snapshot: ScanSnapshot, command: UiCommand) -> i32 {
     let xdg = XdgPaths::from_env();
     let settings = settings::Settings::load(&xdg);
+    let messages = i18n::Messages::from_env();
     let state = Rc::new(UiState {
         window: RefCell::new(None),
         search: RefCell::new(None),
@@ -121,6 +124,7 @@ pub fn run(layout: Layout, snapshot: ScanSnapshot, command: UiCommand) -> i32 {
         wallpaper_faded: Cell::new(false),
         layout: RefCell::new(layout),
         settings,
+        messages,
         snapshot,
         spec: Cell::new(GridSpec::LAUNCHPAD),
         layout_path: layout_path(&xdg),
@@ -296,6 +300,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     let mode = setup_overlay(&window);
     state.overlay_mode.set(mode);
     debug(&format!("overlay mode: {mode:?}"));
+    debug(&format!("language: {:?}", state.messages.language()));
 
     let display = gdk::Display::default().expect("a display");
     let monitor = primary_monitor(&display);
@@ -362,7 +367,8 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
         gtk::STYLE_PROVIDER_PRIORITY_USER + 100,
     );
 
-    let (search_chrome, search) = search::bar(&state.settings.search);
+    let (search_chrome, search) =
+        search::bar(&state.settings.search, state.messages.search_placeholder());
 
     let search_shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     search_shell.add_css_class("search-shell");
@@ -373,6 +379,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
 
     let grid = PodiumGrid::new();
     grid.set_settings(state.settings.clone());
+    grid.set_messages(state.messages);
     grid.set_margin_start(8);
     grid.set_margin_end(8);
 
@@ -428,7 +435,11 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
                     layout.move_item(from, to);
                 }
                 GridChange::MakeFolder { target, dragged } => {
-                    layout.merge_into_folder(target, dragged);
+                    if let Some(folder) = layout.merge_into_folder(target, dragged)
+                        && let Some(index) = layout.folder_position(&folder.id)
+                    {
+                        layout.rename_folder(index, state.messages.new_folder());
+                    }
                 }
                 GridChange::AddToFolder { folder, dragged } => {
                     layout.add_to_folder(folder, dragged);
@@ -554,8 +565,9 @@ fn prompt_rename(state: &Rc<UiState>, folder_index: usize, current_name: &str) {
         return;
     };
 
+    let messages = state.messages;
     let dialog = gtk::Window::builder()
-        .title("Rename Folder")
+        .title(messages.rename_folder_title())
         .modal(true)
         .transient_for(&window)
         .default_width(360)
@@ -571,8 +583,8 @@ fn prompt_rename(state: &Rc<UiState>, folder_index: usize, current_name: &str) {
         .margin_end(18)
         .build();
 
-    let cancel = gtk::Button::with_label("Cancel");
-    let save_button = gtk::Button::with_label("Save");
+    let cancel = gtk::Button::with_label(messages.cancel());
+    let save_button = gtk::Button::with_label(messages.save());
     save_button.add_css_class("suggested-action");
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);

@@ -20,6 +20,7 @@ use gtk::{glib, graphene, pango};
 
 use podium_core::{AppEntry, DesktopId, GridSpec, Paging, ResolvedFolder, ResolvedItem, score_app};
 
+use crate::i18n::Messages;
 use crate::icons::IconCache;
 use crate::settings::Settings;
 
@@ -429,6 +430,7 @@ struct State {
     fps_last_us: i64,
     wallpaper: Option<gdk::Texture>,
     settings: Settings,
+    messages: Messages,
     last_activation: Option<Instant>,
     folder_anim: Option<FolderAnim>,
     edge_bounce: Option<EdgeBounce>,
@@ -477,6 +479,7 @@ impl Default for State {
             fps_last_us: 0,
             wallpaper: None,
             settings: Settings::default(),
+            messages: Messages::default(),
             last_activation: None,
             folder_anim: None,
             edge_bounce: None,
@@ -808,6 +811,10 @@ impl PodiumGrid {
     pub fn set_wallpaper(&self, texture: Option<gdk::Texture>) {
         self.imp().state.borrow_mut().wallpaper = texture;
         self.queue_draw();
+    }
+
+    pub fn set_messages(&self, messages: Messages) {
+        self.imp().state.borrow_mut().messages = messages;
     }
 
     pub fn set_settings(&self, settings: Settings) {
@@ -1251,9 +1258,7 @@ impl PodiumGrid {
                 self.show_folder_menu(index, &name, &folder, x, y);
             }
             Target::App(_index, app) => {
-                if let Some(dock) = crate::dock::Dock::detect() {
-                    self.show_app_menu(app, dock, x, y);
-                }
+                self.show_app_menu(app, x, y);
             }
         }
     }
@@ -1310,34 +1315,88 @@ impl PodiumGrid {
         (popover, menu)
     }
 
-    fn show_app_menu(&self, app: Arc<AppEntry>, dock: crate::dock::Dock, x: f64, y: f64) {
+    fn show_app_menu(&self, app: Arc<AppEntry>, x: f64, y: f64) {
+        let messages = self.imp().state.borrow().messages;
         let (popover, menu) = self.menu_popover(x, y);
-        let pinned = dock.is_pinned(app.id.as_str());
-        let pin = menu_button(if pinned {
-            "Already in Dock"
-        } else {
-            "Keep in Dock"
-        });
-        pin.set_sensitive(!pinned);
+
+        let open = menu_button(messages.open());
         {
+            let grid = self.clone();
             let popover = popover.clone();
-            pin.connect_clicked(move |_| {
+            let app = app.clone();
+            open.connect_clicked(move |_| {
                 popover.popdown();
-                match dock.pin(app.id.as_str()) {
-                    Ok(()) => debug_log(&format!("pinned {} to the Pantheon dock", app.id)),
-                    Err(error) => eprintln!("podium: failed to pin to the dock: {error}"),
+                let callback = grid.imp().state.borrow().on_activate.clone();
+                if let Some(callback) = callback {
+                    callback(app.clone());
                 }
             });
         }
-        menu.append(&pin);
+        menu.append(&open);
+
+        let show = menu_button(messages.show_in_files());
+        {
+            let popover = popover.clone();
+            let app = app.clone();
+            show.connect_clicked(move |_| {
+                popover.popdown();
+                if let Some(parent) = app.source.parent() {
+                    let uri = gtk::gio::File::for_path(parent).uri();
+                    if let Err(error) = gtk::gio::AppInfo::launch_default_for_uri(
+                        uri.as_str(),
+                        None::<&gtk::gio::AppLaunchContext>,
+                    ) {
+                        eprintln!("podium: cannot open {}: {error}", parent.display());
+                    }
+                }
+            });
+        }
+        menu.append(&show);
+
+        let copy = menu_button(messages.copy_command());
+        {
+            let popover = popover.clone();
+            let command = shell_join(&app.exec_args);
+            copy.connect_clicked(move |_| {
+                popover.popdown();
+                if let Some(display) = gdk::Display::default() {
+                    display.clipboard().set_text(&command);
+                }
+            });
+        }
+        menu.append(&copy);
+
+        if let Some(dock) = crate::dock::Dock::detect() {
+            menu.append(&separator());
+            let pinned = dock.is_pinned(app.id.as_str());
+            let pin = menu_button(if pinned {
+                messages.already_in_dock()
+            } else {
+                messages.keep_in_dock()
+            });
+            pin.set_sensitive(!pinned);
+            {
+                let popover = popover.clone();
+                pin.connect_clicked(move |_| {
+                    popover.popdown();
+                    match dock.pin(app.id.as_str()) {
+                        Ok(()) => debug_log(&format!("pinned {} to the Pantheon dock", app.id)),
+                        Err(error) => eprintln!("podium: failed to pin to the dock: {error}"),
+                    }
+                });
+            }
+            menu.append(&pin);
+        }
+
         popover.popup();
     }
 
     fn show_folder_menu(&self, index: usize, name: &str, folder: &ResolvedFolder, x: f64, y: f64) {
         let (popover, menu) = self.menu_popover(x, y);
-        let open = menu_button("Open");
-        let rename = menu_button("Rename…");
-        let remove = menu_button("Dissolve Folder");
+        let messages = self.imp().state.borrow().messages;
+        let open = menu_button(messages.open());
+        let rename = menu_button(messages.rename());
+        let remove = menu_button(messages.dissolve_folder());
 
         {
             let grid = self.clone();
@@ -2844,6 +2903,24 @@ fn mark_drag_moved(drag: &mut Drag, threshold: f64) {
     }
 }
 
+fn shell_join(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn shell_quote(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "_@%+=:,./-".contains(character))
+    {
+        return arg.to_owned();
+    }
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
 fn item_key(item: &ResolvedItem) -> String {
     match item {
         ResolvedItem::App(app) => format!("a:{}", app.entry.id),
@@ -3278,6 +3355,16 @@ mod tests {
         let last_page = edge_resisted(last, 0.1, last, last - 1.0, last + overshoot, resistance);
         assert!(last_page > last);
         assert!(last_page < last + 0.1);
+    }
+
+    #[test]
+    fn shell_commands_are_quoted_for_copying() {
+        assert_eq!(shell_join(&["firefox".to_owned()]), "firefox");
+        assert_eq!(
+            shell_join(&["/usr/bin/app".to_owned(), "a b".to_owned()]),
+            "/usr/bin/app 'a b'"
+        );
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 
     #[test]

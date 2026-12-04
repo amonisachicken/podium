@@ -22,6 +22,8 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 - **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and launching an app hide it; on layer-shell it also hides when it loses focus, while the fullscreen fallback stays open (the focus hand-off is unreliable there).
 - **Single instance**: `podium toggle` toggles the running instance through `GtkApplication` activation, `podium service` preloads the window without showing it, `podium quit` stops it. No pid files.
 - **Custom paged grid**: a `GtkWidget` that paints icons and labels with Gsk render nodes (cached per size), a 7x5 grid from the monitor size, exponential page snapping, page dots, hover and keyboard selection, and a search filter that flattens folders into ranked results. Touchpad scrolling follows the fingers so the transition between pages is visible, then snaps at 15% of a page (or on a flick); a mouse wheel is one notch per page. Swiping past the first or last page gives a small resisted overshoot (the wheel nudges the edge and bounces back), so the ends feel like they cannot move further. Page changes ease out with LaunchNext's exponential decay (14% per 60 Hz frame, ~0.9 s from half a page), and the page dots below the grid are clickable for jumping straight to a page. While dragging, holding the pointer at the window edge for 0.8 s flips a page so an icon can be moved across pages.
+- **Application menu**: right-clicking an application (also in search results) offers **Open**, **Show in Files**, **Copy Launch Command**, and **Keep in Dock** when the Pantheon dock is available. Folder menus offer open, rename and dissolve.
+- **Localization**: the UI follows the session locale and ships English and Simplified Chinese; override it with `PODIUM_LANG=en` or `PODIUM_LANG=zh`.
 - **Pantheon dock integration**: in a Pantheon/elementary session, right-clicking an application offers **Keep in Dock**. It calls the dock's `io.elementary.dock.items.AddLauncher` D-Bus method, which adds the icon live and lets the dock persist its own `launchers` list (writing that GSettings key directly is only a fallback for when the dock is not running, because the dock reads it at startup and never watches it). Unpinning from podium is intentionally left out. (Plank pinning for X11 is archived in `docs/archive/plank.rs` for a future podium-x11.)
 - **Custom search field**: a Gsk-drawn translucent rounded chrome with a stroked magnifier and a transparent `GtkEntry` on top, so the field looks like macOS 11-15 Launchpad instead of a themed GTK entry. Its styling sits in a widget provider above user-theme priority, which also removes the accent focus ring that user themes like WhiteSur draw.
 - **Keyboard driven**: arrows move the selection (and flip pages at the edges), PageUp/PageDown flip pages, Enter launches, Escape clears the search, then closes an open folder, then hides. Typing goes straight to the search field. Clicking empty space closes the launcher; releasing a drag never launches the dragged icon.
@@ -126,6 +128,7 @@ cargo run -p podium -- layout
 
 | Variable | Effect |
 |---|---|
+| `PODIUM_LANG=zh` / `PODIUM_LANG=en` | force the UI language instead of following the locale |
 | `PODIUM_DEBUG=1` | print overlay mode, GSK renderer, wallpaper path, grid size and page changes to stderr |
 | `PODIUM_FPS=1` | draw a live FPS / frame-time overlay in the top-right corner |
 | `PODIUM_WALLPAPER=/path.jpg` | use this image instead of the detected wallpaper |
@@ -165,6 +168,6 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 3. ~~Folders and drag & drop~~ (done, including rename/delete, in-folder reordering, dragging out and cross-page drag in the main grid).
 4. ~~Wallpaper blur + folder glass backdrop~~ (done: GPU `GskBlurNode` for the wallpaper, the same texture behind a rounded clip for the folder panel).
 5. ~~Settings file~~ (done: `settings.toml` with every tuned constant).
-6. ~~Pinyin search~~ (done: full pinyin, initials, heteronym alternatives); multi-monitor and packaging (Flatpak, AUR, deb) remain.
+6. ~~Pinyin search~~ (done), ~~application menu + Chinese i18n~~ (done); multi-monitor and packaging (Flatpak, AUR, deb) remain.
 
 See [docs/tech-route.md](docs/tech-route.md) for the reasoning behind these choices.

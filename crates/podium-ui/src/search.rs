@@ -121,9 +121,9 @@ impl SearchChrome {
 }
 
 /// Build the search bar: a custom chrome with a transparent `GtkEntry` on top.
-pub fn bar(settings: &SearchSettings) -> (gtk::Overlay, gtk::Entry) {
+pub fn bar(settings: &SearchSettings, placeholder: &str) -> (gtk::Overlay, gtk::Entry) {
     let entry = gtk::Entry::builder()
-        .placeholder_text("Search applications")
+        .placeholder_text(placeholder)
         .has_frame(false)
         .build();
     entry.add_css_class("podium-search");
