@@ -212,6 +212,93 @@ impl Settings {
     }
 }
 
+fn number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.1}")
+    } else {
+        value.to_string()
+    }
+}
+
+/// Default file with a readable comment for every key. Values come from
+/// `Settings::default()` so the file cannot drift from the real defaults.
+fn commented_defaults(settings: &Settings) -> String {
+    format!(
+        "# Podium settings. Every key is optional; out-of-range values are clamped.
+# Restart the launcher (podium-launcher quit, then start it again) after editing.
+
+[scroll]
+# Scroll units that move exactly one page during a touchpad gesture.
+units_per_page = {units_per_page}
+# Release past this fraction of a page snaps to the neighbour.
+snap_threshold = {snap_threshold}
+# Smoothed page units per event that count as a flick.
+flick_velocity = {flick_velocity}
+
+[animation]
+# Fraction of the remaining page distance closed per 60 Hz frame.
+page_convergence = {page_convergence}
+# Duration of a neighbour sliding to its new cell, in milliseconds.
+icon_slide_ms = {icon_slide_ms}
+# Folder open/close zoom duration, in milliseconds.
+folder_zoom_ms = {folder_zoom_ms}
+
+[edge]
+# Maximum overscroll past the first/last page, in page fractions.
+overshoot = {overshoot}
+# Resistance while pushing past the edge (0..=1).
+resistance = {resistance}
+# Bounce-back animation at the edges, in milliseconds.
+bounce_ms = {bounce_ms}
+
+[drag]
+# Pointer movement in pixels below which a press counts as a click.
+move_threshold = {move_threshold}
+# Stable hover time before an insertion preview moves neighbours, in ms.
+insert_delay_ms = {insert_delay_ms}
+# Hold time at the window edge before flipping a page, in ms.
+edge_flip_ms = {edge_flip_ms}
+
+[search]
+# Search field width in logical pixels.
+width = {width}
+# Search field height in logical pixels.
+height = {height}
+# Search field corner radius in logical pixels.
+radius = {radius}
+
+[wallpaper]
+# Blur radius in pixels for the cached wallpaper texture.
+blur_radius = {blur_radius}
+# Opacity of the dark scrim over the wallpaper (0..=1).
+scrim_alpha = {scrim_alpha}
+
+[window]
+# Empty strip at the bottom of the launcher, in logical pixels. It keeps the
+# page dots clear of the edge, and clicking it hides the launcher. 0 disables it.
+bottom_inset = {bottom_inset}
+",
+        units_per_page = number(settings.scroll.units_per_page),
+        snap_threshold = number(settings.scroll.snap_threshold),
+        flick_velocity = number(settings.scroll.flick_velocity),
+        page_convergence = number(settings.animation.page_convergence),
+        icon_slide_ms = settings.animation.icon_slide_ms,
+        folder_zoom_ms = settings.animation.folder_zoom_ms,
+        overshoot = number(settings.edge.overshoot),
+        resistance = number(settings.edge.resistance),
+        bounce_ms = settings.edge.bounce_ms,
+        move_threshold = number(settings.drag.move_threshold),
+        insert_delay_ms = settings.drag.insert_delay_ms,
+        edge_flip_ms = settings.drag.edge_flip_ms,
+        width = settings.search.width,
+        height = settings.search.height,
+        radius = number(settings.search.radius),
+        blur_radius = number(settings.wallpaper.blur_radius),
+        scrim_alpha = number(settings.wallpaper.scrim_alpha),
+        bottom_inset = settings.window.bottom_inset,
+    )
+}
+
 fn write_default(path: &Path, settings: &Settings) {
     let Some(parent) = path.parent() else {
         return;
@@ -220,13 +307,9 @@ fn write_default(path: &Path, settings: &Settings) {
         eprintln!("podium: cannot create {}: {error}", parent.display());
         return;
     }
-    match toml::to_string_pretty(settings) {
-        Ok(text) => {
-            if let Err(error) = std::fs::write(path, text) {
-                eprintln!("podium: cannot write {}: {error}", path.display());
-            }
-        }
-        Err(error) => eprintln!("podium: cannot serialize default settings: {error}"),
+    let text = commented_defaults(settings);
+    if let Err(error) = std::fs::write(path, text) {
+        eprintln!("podium: cannot write {}: {error}", path.display());
     }
 }
 
@@ -276,6 +359,33 @@ mod tests {
             .expect("parse")
             .sanitized();
         assert_eq!(settings.window.bottom_inset, 600);
+    }
+
+    #[test]
+    fn default_file_comments_every_key() {
+        let text = commented_defaults(&Settings::default());
+        let parsed: Settings = toml::from_str(&text).expect("default file must parse");
+        assert_eq!(parsed.window.bottom_inset, 120);
+        assert_eq!(parsed.scroll.units_per_page, 3000.0);
+
+        let mut previous = "";
+        let mut keys = 0;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+                previous = trimmed;
+                continue;
+            }
+            if trimmed.contains('=') {
+                keys += 1;
+                assert!(
+                    previous.starts_with('#'),
+                    "key without a comment above it: {trimmed}"
+                );
+            }
+            previous = trimmed;
+        }
+        assert_eq!(keys, 18, "every documented setting needs a comment");
     }
 
     #[test]
