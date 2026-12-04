@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -27,6 +27,9 @@ use podium_core::{AppEntry, IconSpec, score};
 
 const APP_ID: &str = "dev.podium.Podium";
 const ICON_SIZE: i32 = 72;
+
+/// Minimum time the overlay stays visible before focus loss can hide it.
+const MIN_VISIBLE: Duration = Duration::from_millis(350);
 
 const CSS: &str = r"
 window.podium-overlay {
@@ -69,6 +72,7 @@ struct UiState {
     /// on focus loss before that would make it flash on compositors that focus
     /// new surfaces slowly.
     was_active: Cell<bool>,
+    shown_at: Cell<Option<Instant>>,
 }
 
 /// Run the launcher and block until it exits.
@@ -81,6 +85,7 @@ pub fn run(entries: Vec<Arc<AppEntry>>, command: UiCommand) -> i32 {
         launchers: RefCell::new(None),
         entries,
         was_active: Cell::new(false),
+        shown_at: Cell::new(None),
     });
 
     let application = gtk::Application::builder()
@@ -163,6 +168,7 @@ fn toggle(application: &gtk::Application, state: &Rc<UiState>) {
 
 fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     state.was_active.set(false);
+    state.shown_at.set(Some(Instant::now()));
     window.present();
     if let Some(search) = state.search.borrow().as_ref() {
         search.grab_focus();
@@ -290,11 +296,17 @@ fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
         if !window.is_visible() || !state.was_active.get() {
             return;
         }
-        // Give the compositor a moment to hand focus back; without the delay,
-        // clicking another window and back would hide the launcher.
+        // Give the compositor time to finish focusing a freshly mapped surface,
+        // and a moment to hand focus back when the pointer leaves.
+        let elapsed = state.shown_at.get().map_or(MIN_VISIBLE, |at| at.elapsed());
+        let delay = if elapsed < MIN_VISIBLE {
+            MIN_VISIBLE - elapsed + Duration::from_millis(60)
+        } else {
+            Duration::from_millis(140)
+        };
         let window = window.clone();
         let state = Rc::clone(&state);
-        glib::timeout_add_local_once(Duration::from_millis(140), move || {
+        glib::timeout_add_local_once(delay, move || {
             if !window.is_active() && window.is_visible() && state.was_active.get() {
                 debug("focus lost, hiding");
                 window.set_visible(false);
