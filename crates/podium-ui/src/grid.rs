@@ -45,9 +45,9 @@ const DRAG_EDGE_FLIP_INTERVAL: Duration = Duration::from_millis(800);
 const PAGE_SCROLL_CONVERGENCE: f64 = 0.18;
 const PAGE_SCROLL_SNAP_PX: f64 = 0.5;
 
-/// How long an icon must be hovered during a drag before the drop creates a
-/// folder instead of reordering.
-const MERGE_DWELL: Duration = Duration::from_millis(450);
+/// The drop zone around an icon centre that merges instead of reordering,
+/// as a multiple of the icon size (LaunchNext's folderDropZoneScale default).
+const MERGE_ZONE_SCALE: f64 = 1.6;
 
 // Geometry copied from LaunchNext's grid: 72 pt icons, 11 pt labels with an
 // 8 pt line box, 6 pt between icon and label, 20/14 cell spacing.
@@ -196,6 +196,46 @@ pub fn hit_test(metrics: &Metrics, spec: GridSpec, x: f64, y: f64) -> Option<usi
     Some(row * spec.columns as usize + column)
 }
 
+/// Nearest grid slot for a pointer position, including the gaps between cells
+/// (LaunchNext clamps the pointer into the grid before flooring).
+pub fn slot_at_clamped(metrics: &Metrics, spec: GridSpec, x: f64, y: f64) -> Option<usize> {
+    let columns = spec.columns.max(1) as f64;
+    let rows = spec.rows.max(1) as f64;
+    let area_right = metrics.origin_x + columns * (metrics.cell_w + metrics.gap_x) - metrics.gap_x;
+    let area_bottom = metrics.origin_y + rows * (metrics.cell_h + metrics.gap_y) - metrics.gap_y;
+    if x < metrics.origin_x - metrics.gap_x || y < metrics.origin_y - metrics.gap_y {
+        return None;
+    }
+    if x > area_right + metrics.gap_x || y > area_bottom + metrics.gap_y {
+        return None;
+    }
+
+    let x = x.clamp(metrics.origin_x, area_right - 0.001);
+    let y = y.clamp(metrics.origin_y, area_bottom - 0.001);
+    let column = ((x - metrics.origin_x) / (metrics.cell_w + metrics.gap_x)).floor() as usize;
+    let row = ((y - metrics.origin_y) / (metrics.cell_h + metrics.gap_y)).floor() as usize;
+    let column = column.min(spec.columns as usize - 1);
+    let row = row.min(spec.rows as usize - 1);
+    Some(row * spec.columns as usize + column)
+}
+
+/// Whether the pointer is inside the icon's merge zone for a page-local index.
+pub fn point_in_merge_zone(
+    metrics: &Metrics,
+    spec: GridSpec,
+    index_in_page: usize,
+    point: (f64, f64),
+) -> bool {
+    let rect = cell_rect(metrics, spec, index_in_page);
+    let content_height = metrics.icon + LABEL_SPACING + LABEL_HEIGHT;
+    let icon_y = rect.y + (rect.h - content_height) / 2.0;
+    let center_x = rect.x + rect.w / 2.0;
+    let center_y = icon_y + metrics.icon / 2.0;
+    let half = metrics.icon * MERGE_ZONE_SCALE / 2.0;
+
+    (point.0 - center_x).abs() <= half && (point.1 - center_y).abs() <= half
+}
+
 fn panel_rect(width: f64, height: f64) -> Rect {
     let w = (width * 0.72)
         .clamp(560.0, 980.0)
@@ -272,7 +312,6 @@ struct Drag {
     current: (f64, f64),
     target: Option<usize>,
     merge: Option<usize>,
-    merge_since: Option<Instant>,
     flip_side: Option<i32>,
     flip_since: Option<Instant>,
 }
@@ -1258,7 +1297,6 @@ impl PodiumGrid {
             current: (x, y),
             target: Some(index),
             merge: None,
-            merge_since: None,
             flip_side: None,
             flip_since: None,
         });
@@ -1374,38 +1412,41 @@ impl PodiumGrid {
 
         // Points beyond the cell area at either side snap to the first/last
         // cell of the page, so dropping right after an edge flip has a target.
-        let target = if drag.current.0 <= metrics.origin_x {
+        let hover_index = if drag.current.0 <= metrics.origin_x {
             (page_end > page_start).then_some(page_start)
         } else if drag.current.0 >= grid_right {
             (page_end > page_start).then_some(page_end - 1)
         } else {
-            hit_test(&metrics, state.spec, drag.current.0, drag.current.1)
+            slot_at_clamped(&metrics, state.spec, drag.current.0, drag.current.1)
                 .map(|offset| page_start + offset)
                 .filter(|index| *index < page_end)
-        }
-        .filter(|index| *index != drag.index);
+        };
 
-        let target_is_droppable = target
-            .and_then(|index| state.visible.get(index))
-            .is_some_and(|item| matches!(item, ResolvedItem::App(_) | ResolvedItem::Folder(_)));
         let dragged_is_app = matches!(drag.item, ResolvedItem::App(_));
+        // Merging is decided by geometry, not by a dwell timer: inside the icon
+        // centre the target is not pushed away (no reorder preview), so it
+        // cannot dodge out from under the pointer while the user aims at it.
+        let merge = hover_index
+            .filter(|index| *index != drag.index)
+            .filter(|index| {
+                matches!(
+                    state.visible.get(*index),
+                    Some(ResolvedItem::App(_) | ResolvedItem::Folder(_))
+                )
+            })
+            .filter(|index| {
+                dragged_is_app
+                    && point_in_merge_zone(&metrics, state.spec, *index - page_start, drag.current)
+            });
 
-        if target != drag.target {
-            drag.target = target;
-            drag.merge_since = None;
-            drag.merge = None;
-        }
-
-        if let (Some(target), true, true) = (target, target_is_droppable, dragged_is_app) {
-            let now = Instant::now();
-            let since = *drag.merge_since.get_or_insert(now);
-            if drag.merge.is_none() && now.duration_since(since) >= MERGE_DWELL {
-                drag.merge = Some(target);
-            }
+        drag.merge = merge;
+        // While a merge is previewed the grid keeps its order; otherwise the
+        // hovered slot is the insertion target (reorder preview).
+        drag.target = if merge.is_some() {
+            None
         } else {
-            drag.merge = None;
-            drag.merge_since = None;
-        }
+            hover_index.filter(|index| *index != drag.index)
+        };
 
         // Holding the pointer at the window edge flips one page every
         // DRAG_EDGE_FLIP_INTERVAL, like LaunchNext's auto page flip.
@@ -1432,7 +1473,6 @@ impl PodiumGrid {
                 state.page = next;
                 drag.flip_since = Some(Instant::now());
                 drag.merge = None;
-                drag.merge_since = None;
 
                 let start = next * per_page;
                 let end = (start + per_page).min(state.visible.len());
@@ -1471,7 +1511,6 @@ impl PodiumGrid {
 
         drag.target = target;
         drag.merge = None;
-        drag.merge_since = None;
     }
 
     fn main_index_at(&self, x: f64, y: f64) -> Option<usize> {
@@ -2164,6 +2203,53 @@ mod tests {
             }
         }
         panic!("animation never settled");
+    }
+
+    #[test]
+    fn clamped_slot_covers_cell_gaps() {
+        let spec = GridSpec::new(7, 5);
+        let metrics = metrics(1904.0, 962.0, spec);
+        let first = cell_rect(&metrics, spec, 0);
+
+        assert_eq!(
+            slot_at_clamped(
+                &metrics,
+                spec,
+                first.x + first.w / 2.0,
+                first.y + first.h / 2.0
+            ),
+            Some(0)
+        );
+        // A pointer in the gap after the first cell still belongs to it.
+        assert_eq!(
+            slot_at_clamped(
+                &metrics,
+                spec,
+                first.x + first.w + metrics.gap_x / 2.0,
+                first.y + first.h / 2.0
+            ),
+            Some(0)
+        );
+        assert_eq!(slot_at_clamped(&metrics, spec, -100.0, -100.0), None);
+    }
+
+    #[test]
+    fn merge_zone_is_the_icon_centre() {
+        let spec = GridSpec::new(7, 5);
+        let metrics = metrics(1904.0, 962.0, spec);
+        let rect = cell_rect(&metrics, spec, 3);
+        let content_height = metrics.icon + LABEL_SPACING + LABEL_HEIGHT;
+        let icon_y = rect.y + (rect.h - content_height) / 2.0;
+        let center = (rect.x + rect.w / 2.0, icon_y + metrics.icon / 2.0);
+
+        assert!(point_in_merge_zone(&metrics, spec, 3, center));
+        // The corner of the cell is an insertion target, not a merge target.
+        assert!(!point_in_merge_zone(
+            &metrics,
+            spec,
+            3,
+            (rect.x + 2.0, rect.y + 2.0)
+        ));
     }
 
     #[test]
