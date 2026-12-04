@@ -517,6 +517,8 @@ dark 样式和文件夹菜单共用 `menu_popover`。
 后，首帧图标 33 个、present→首帧 28–29ms，冷启动约 180ms，预加载后 toggle 约 30ms。`PODIUM_DEBUG`
 会打印各阶段耗时和图标数，便于以后回归。
 
+![右键菜单](context-menu.png)
+
 **右键菜单黑边（2026-12-04）**：根因是菜单样式挂在 `popover` 控件的 provider（APPLICATION+1），
 而 WhiteSur 这类用户主题以 **USER 优先级**加载，其 `popover > arrow, popover > contents` 规则带
 `1px alpha(black,0.2)` 边框和黑色阴影；控件级 provider 也不会作用到 `contents` 子节点。修复：
