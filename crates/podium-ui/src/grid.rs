@@ -696,6 +696,9 @@ impl PodiumGrid {
             state.page = state.main_page;
         }
 
+        if state.mode.is_main() {
+            state.items = items;
+        }
         rebuild_visible(&mut state);
         let page_count = state.page_count();
         state.page = state.page.min(page_count.saturating_sub(1));
@@ -1751,8 +1754,18 @@ impl PodiumGrid {
             hit_test(&metrics, state.spec, drag.current.0, drag.current.1)
                 .map(|offset| page_start + offset)
                 .filter(|index| *index < page_end)
-        }
-        .filter(|index| *index != drag.index);
+        };
+        let hover = hover.and_then(|index| {
+            insertion_index(
+                &metrics,
+                state.spec,
+                index,
+                page_start,
+                drag.index,
+                drag.current.0,
+                item_count,
+            )
+        });
 
         // Holding at the panel's inner edge flips the folder page, same as the
         // main grid's edge flip.
@@ -1780,12 +1793,20 @@ impl PodiumGrid {
                 drag.flip_since = Some(Instant::now());
                 let start = next * per_page;
                 let end = (start + per_page).min(item_count);
-                drag.target = if direction > 0 {
-                    end.checked_sub(1)
+                let flip_index = if direction > 0 {
+                    end.saturating_sub(1)
                 } else {
-                    Some(start)
-                }
-                .filter(|index| *index != drag.index && *index < item_count);
+                    start
+                };
+                drag.target = insertion_index(
+                    &metrics,
+                    state.spec,
+                    flip_index,
+                    start,
+                    drag.index,
+                    drag.current.0,
+                    item_count,
+                );
                 drag.merge = None;
                 drop(state);
                 self.ensure_tick();
@@ -1967,6 +1988,12 @@ impl PodiumGrid {
 
         let metrics = folder_metrics(&panel);
         let page_count = state.page_count();
+        let display = match state.drag.as_ref() {
+            Some(drag) if drag.moved => {
+                reordered_while_dragging(&state.visible, drag.index, drag.target)
+            }
+            _ => state.visible.clone(),
+        };
         let base = state.position.floor() as i64;
         snapshot.save();
         snapshot.push_clip(&graphene::Rect::new(
@@ -1983,20 +2010,17 @@ impl PodiumGrid {
             let dx = (page as f64 - state.position) * panel.w;
             snapshot.save();
             snapshot.translate(&graphene::Point::new(dx as f32, 0.0));
-            self.draw_page(
-                snapshot,
-                state,
-                icons,
-                &metrics,
-                &state.visible,
-                page as usize,
-            );
+            self.draw_page(snapshot, state, icons, &metrics, &display, page as usize);
             snapshot.restore();
         }
         snapshot.pop();
         snapshot.restore();
 
         self.draw_page_dots_in(snapshot, state, &panel, page_count);
+
+        if let Some(drag) = state.drag.as_ref().filter(|drag| drag.moved) {
+            self.draw_drag(snapshot, state, icons, &metrics, drag);
+        }
     }
 
     fn draw_page(
