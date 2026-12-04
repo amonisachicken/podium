@@ -281,6 +281,49 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 
+    // User themes in ~/.local/share/themes load at USER priority; search
+    // chrome rules must sit above them to win over their entry styling. This
+    // has to be a display provider: a provider attached to the entry widget
+    // does not reach its text/placeholder/selection nodes.
+    let search_provider = gtk::CssProvider::new();
+    search_provider.load_from_string(
+        "entry.podium-search,
+         entry.podium-search:focus,
+         entry.podium-search:focus-within,
+         entry.podium-search:hover {
+            background-image: none;
+            background-color: transparent;
+            border: none;
+            box-shadow: none;
+            outline-style: none;
+            outline-width: 0;
+            min-height: 0;
+            padding: 0;
+            color: #ffffff;
+            caret-color: #ffffff;
+            font-size: 15px;
+            transition: none;
+        }
+        entry.podium-search > text {
+            background: transparent;
+            color: #ffffff;
+        }
+        entry.podium-search placeholder {
+            color: rgba(255, 255, 255, 0.55);
+            opacity: 1;
+        }
+        entry.podium-search selection,
+        entry.podium-search > text > selection {
+            background-color: rgba(255, 255, 255, 0.22);
+            color: #ffffff;
+        }",
+    );
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &search_provider,
+        gtk::STYLE_PROVIDER_PRIORITY_USER + 100,
+    );
+
     let (search_chrome, search) = search::bar();
 
     let search_shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);

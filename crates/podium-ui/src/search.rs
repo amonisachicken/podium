@@ -118,46 +118,6 @@ pub fn bar() -> (gtk::Overlay, gtk::Entry) {
         .has_frame(false)
         .build();
     entry.add_css_class("podium-search");
-    // User themes (this session uses WhiteSur) are loaded at USER priority,
-    // so the entry styling needs its own provider above them: hide the theme
-    // frame/background and the accent focus ring, keep only text and caret.
-    let style = gtk::CssProvider::new();
-    style.load_from_string(
-        "entry {
-            background-image: none;
-            background-color: transparent;
-            border: none;
-            box-shadow: none;
-            outline-style: none;
-            outline-width: 0;
-            min-height: 0;
-            padding: 0;
-            color: rgba(255, 255, 255, 0.94);
-            caret-color: #ffffff;
-            font-size: 15px;
-            transition: none;
-        }
-        entry:hover, entry:focus-within {
-            background-image: none;
-            background-color: transparent;
-            box-shadow: none;
-        }
-        entry > text {
-            background: transparent;
-        }
-        entry placeholder {
-            color: rgba(255, 255, 255, 0.42);
-            opacity: 1;
-        }
-        entry > text > selection {
-            background-color: rgba(255, 255, 255, 0.22);
-            color: #ffffff;
-        }",
-    );
-    #[allow(deprecated)]
-    entry
-        .style_context()
-        .add_provider(&style, gtk::STYLE_PROVIDER_PRIORITY_USER + 100);
     entry.set_valign(gtk::Align::Center);
     entry.set_margin_start(36);
     entry.set_margin_end(14);

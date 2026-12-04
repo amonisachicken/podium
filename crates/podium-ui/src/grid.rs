@@ -53,6 +53,11 @@ const PAGE_SCROLL_SNAP_PX: f64 = 0.5;
 /// Folder open/close zoom, matching the Launchpad feel.
 const FOLDER_ANIM_DURATION: Duration = Duration::from_millis(240);
 
+/// Rubber-band give when swiping past the first/last page, in page fractions.
+const EDGE_OVERSHOOT: f64 = 0.07;
+const EDGE_RESISTANCE: f64 = 0.32;
+const EDGE_BOUNCE_DURATION: Duration = Duration::from_millis(180);
+
 /// Neighbour icons slide to their new cell with LaunchNext's hover motion:
 /// 0.45 s with cubic-bezier(0.25, 1.0, 0.35, 1.0).
 const ICON_MOTION_DURATION: Duration = Duration::from_millis(450);
@@ -413,6 +418,11 @@ struct Drag {
     flip_since: Option<Instant>,
 }
 
+struct EdgeBounce {
+    direction: f64,
+    started: Instant,
+}
+
 struct FolderAnim {
     opening: bool,
     started: Instant,
@@ -451,6 +461,7 @@ struct State {
     wallpaper: Option<gdk::Texture>,
     last_activation: Option<Instant>,
     folder_anim: Option<FolderAnim>,
+    edge_bounce: Option<EdgeBounce>,
     selected: Option<usize>,
     hovered: Option<usize>,
     mode: GridMode,
@@ -497,6 +508,7 @@ impl Default for State {
             wallpaper: None,
             last_activation: None,
             folder_anim: None,
+            edge_bounce: None,
             selected: None,
             hovered: None,
             mode: GridMode::Main,
@@ -1012,6 +1024,7 @@ impl PodiumGrid {
             return;
         }
         state.page = page;
+        state.edge_bounce = None;
         state.icon_motions.clear();
         drop(state);
         self.ensure_tick();
@@ -1039,7 +1052,12 @@ impl PodiumGrid {
             } else {
                 ((now - last) as f64 / 1_000_000.0).clamp(0.001, 0.05)
             };
-            let page_done = step_page_animation(&mut state, dt, f64::from(grid.width()));
+            let bounce_active = step_edge_bounce(&mut state, Instant::now());
+            let page_done = if bounce_active {
+                true
+            } else {
+                step_page_animation(&mut state, dt, f64::from(grid.width()))
+            };
             let icons_active = step_icon_motions(
                 &mut state,
                 f64::from(grid.width()),
@@ -1048,7 +1066,7 @@ impl PodiumGrid {
             );
             let folder_done = step_folder_animation(&mut state);
             let dragging = state.drag.is_some();
-            let done = page_done && !icons_active && !dragging && folder_done;
+            let done = page_done && !icons_active && !dragging && folder_done && !bounce_active;
             drop(state);
 
             grid.queue_draw();
@@ -1372,15 +1390,26 @@ impl PodiumGrid {
             state.scroll_latch = false;
         }
 
+        state.edge_bounce = None;
         let page_delta = delta / SCROLL_UNITS_PER_PAGE;
         state.scroll_velocity = state.scroll_velocity * 0.65 + page_delta * 0.35;
 
         // At most one page away from where the gesture started, so a single
-        // swipe can peek at the neighbour but never skip a page.
+        // swipe can peek at the neighbour but never skip a page. At the very
+        // first/last page the position may go slightly past the edge with
+        // resistance, which reads as "it won't move any further".
         let last_page = state.page_count().saturating_sub(1) as f64;
-        let minimum = (state.follow_start_page as f64 - 1.0).max(0.0);
-        let maximum = (state.follow_start_page as f64 + 1.0).min(last_page);
-        state.position = (state.position + page_delta).clamp(minimum, maximum);
+        let minimum = if state.follow_start_page == 0 {
+            -EDGE_OVERSHOOT
+        } else {
+            (state.follow_start_page as f64 - 1.0).max(0.0)
+        };
+        let maximum = if state.follow_start_page == state.page_count().saturating_sub(1) {
+            last_page + EDGE_OVERSHOOT
+        } else {
+            (state.follow_start_page as f64 + 1.0).min(last_page)
+        };
+        state.position = edge_resisted(state.position, page_delta, last_page, minimum, maximum);
         drop(state);
 
         self.schedule_scroll_finalize(generation);
@@ -1402,6 +1431,12 @@ impl PodiumGrid {
             let next = (state.page as i64 + direction).clamp(0, page_count as i64 - 1) as usize;
             if next != state.page {
                 state.page = next;
+                changed = true;
+            } else {
+                state.edge_bounce = Some(EdgeBounce {
+                    direction: direction as f64,
+                    started: Instant::now(),
+                });
                 changed = true;
             }
         }
@@ -2698,6 +2733,35 @@ fn debug_log(message: &str) {
     }
 }
 
+fn edge_resisted(position: f64, delta: f64, last_page: f64, minimum: f64, maximum: f64) -> f64 {
+    let at_first = position <= 0.0 && delta < 0.0;
+    let at_last = position >= last_page && delta > 0.0;
+    let delta = if at_first || at_last {
+        delta * EDGE_RESISTANCE
+    } else {
+        delta
+    };
+    (position + delta).clamp(minimum, maximum)
+}
+
+fn step_edge_bounce(state: &mut State, now: Instant) -> bool {
+    let Some(bounce) = state.edge_bounce.as_ref() else {
+        return false;
+    };
+    let progress =
+        now.duration_since(bounce.started).as_secs_f64() / EDGE_BOUNCE_DURATION.as_secs_f64();
+    if progress >= 1.0 {
+        state.edge_bounce = None;
+        state.position = state.page as f64;
+        return false;
+    }
+    let direction = bounce.direction;
+    let edge = state.page as f64;
+    let amplitude = EDGE_OVERSHOOT * (std::f64::consts::PI * progress).sin();
+    state.position = edge + direction * amplitude;
+    true
+}
+
 fn mark_drag_moved(drag: &mut Drag) {
     if !drag.moved {
         let dx = drag.current.0 - drag.start.0;
@@ -3102,6 +3166,23 @@ mod tests {
         assert!((end.x - panel.x).abs() < f64::EPSILON);
         assert!((end.w - panel.w).abs() < f64::EPSILON);
         assert!(ease_out_cubic(0.5) > 0.5);
+    }
+
+    #[test]
+    fn edge_resistance_gives_a_little_at_both_ends() {
+        let last = 3.0;
+        let first = edge_resisted(0.0, -0.1, last, -EDGE_OVERSHOOT, 1.0);
+        assert!(first < 0.0);
+        assert!(first > -0.1);
+        assert!(first >= -EDGE_OVERSHOOT);
+
+        // Pushing further at the edge stays clamped to the small overshoot.
+        let clamped = edge_resisted(-EDGE_OVERSHOOT, -0.5, last, -EDGE_OVERSHOOT, 1.0);
+        assert!((clamped + EDGE_OVERSHOOT).abs() < 1e-9);
+
+        let last_page = edge_resisted(last, 0.1, last, last - 1.0, last + EDGE_OVERSHOOT);
+        assert!(last_page > last);
+        assert!(last_page < last + 0.1);
     }
 
     #[test]

@@ -456,7 +456,14 @@ folder 模式但忽略点击，结束后才切回主网格。测试覆盖了 `le
 `~/.local/share/themes`，GTK 以 **USER** 优先级加载它，普通 APPLICATION 优先级的 display CSS
 会被它覆盖（表现为输入框上仍有主题的蓝色 inset focus ring）；因此 Entry 的样式改用**挂在控件上的
 widget provider**、优先级 `USER + 100`，去掉主题的边框/背景/焦点环，只保留文字、光标和选区。
-CSS 解析错误会通过 `connect_parsing_error` 打印。
+CSS 解析错误会通过 `connect_parsing_error` 打印。搜索文字用 `#ffffff`、占位符 55% 白：Entry 的样式必须放在
+**display provider** 上（而不是 widget provider），因为 widget provider 不会作用到 Entry 的
+`text`/`placeholder`/`selection` 子节点，之前文字仍是主题的深色，只有显示层 provider 能盖住。
+
+**首尾页的回弹（2026-12-04）**：触摸板滑到第一页再往左 / 最后一页再往右时，位置允许越过边界
+`EDGE_OVERSHOOT = 0.07` 页，超出部分按 `EDGE_RESISTANCE = 0.32` 衰减，松手后弹回边界；滚轮在
+边界处触发 180ms 的 `sin` 曲线小回弹（`step_edge_bounce`），看起来像"划不动"。绘制时页位置
+小于 0 或大于 last 会在对应侧露出壁纸缝隙；`edge_resisted` 有单测覆盖。
 
 **上下文菜单（2026-12-04）**：右键菜单里的「Delete Folder」改为「Dissolve Folder」，与应用
 回到主网格的语义一致。
