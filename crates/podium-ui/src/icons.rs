@@ -33,6 +33,11 @@ impl IconCache {
         }
     }
 
+    /// Number of cached icon nodes (used by the startup timing probe).
+    pub fn len(&self) -> usize {
+        self.nodes.borrow().len()
+    }
+
     /// Render node for an entry's icon at `size` logical pixels.
     pub fn node(&self, spec: &IconSpec, size: i32) -> Option<gsk::RenderNode> {
         match spec {

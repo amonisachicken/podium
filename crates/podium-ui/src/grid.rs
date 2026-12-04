@@ -597,6 +597,10 @@ mod imp {
         pub(super) labels: RefCell<HashMap<(String, i32, bool), pango::Layout>>,
         pub(super) ticking: Cell<bool>,
         pub(super) last_size: Cell<(i32, i32)>,
+        pub(super) started: RefCell<Option<Instant>>,
+        pub(super) presented: Cell<bool>,
+        pub(super) show_started: RefCell<Option<Instant>>,
+        pub(super) first_frame_logged: Cell<bool>,
     }
 
     impl std::fmt::Debug for PodiumGrid {
@@ -811,6 +815,15 @@ impl PodiumGrid {
     pub fn set_wallpaper(&self, texture: Option<gdk::Texture>) {
         self.imp().state.borrow_mut().wallpaper = texture;
         self.queue_draw();
+    }
+
+    pub fn set_started(&self, started: Instant) {
+        self.imp().started.replace(Some(started));
+    }
+
+    pub fn mark_presented(&self, show_started: Instant) {
+        self.imp().presented.set(true);
+        self.imp().show_started.replace(Some(show_started));
     }
 
     pub fn set_messages(&self, messages: Messages) {
@@ -1270,29 +1283,10 @@ impl PodiumGrid {
 
         let popover = gtk::Popover::new();
         popover.set_parent(self);
-        popover.set_has_arrow(true);
+        // No arrow: the menu is a compact dark panel; this also avoids the
+        // arrow sharing the user theme's black border and shadow.
+        popover.set_has_arrow(false);
         popover.set_position(gtk::PositionType::Bottom);
-
-        // Give the popover its own provider: the display-wide one does not
-        // reach the popup surface on this GTK version.
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(
-            "popover, popover.background, popover > contents, popover * {
-                background-image: none;
-                background-color: #23232b;
-                color: #f2f2f4;
-            }
-            popover > contents {
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 12px;
-            }
-            button { padding: 6px 14px; }
-            separator { background-color: rgba(255, 255, 255, 0.10); }",
-        );
-        #[allow(deprecated)]
-        popover
-            .style_context()
-            .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
 
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         menu.set_margin_top(6);
@@ -2213,6 +2207,28 @@ impl PodiumGrid {
             self.draw_fps(snapshot, &state, width);
         }
         snapshot.pop();
+        let icon_count = state.icons.as_ref().map(|icons| icons.len()).unwrap_or(0);
+        drop(state);
+
+        if self.imp().presented.get() && !self.imp().first_frame_logged.replace(true) {
+            let process_ms = self
+                .imp()
+                .started
+                .borrow()
+                .as_ref()
+                .map(|started| started.elapsed().as_millis())
+                .unwrap_or(0);
+            let show_ms = self
+                .imp()
+                .show_started
+                .borrow()
+                .as_ref()
+                .map(|started| started.elapsed().as_millis())
+                .unwrap_or(0);
+            debug_log(&format!(
+                "first frame: {process_ms} ms (show: {show_ms} ms, {icon_count} icons)"
+            ));
+        }
     }
 
     fn draw_main(
@@ -2234,7 +2250,9 @@ impl PodiumGrid {
         };
 
         let base = state.position.floor() as i64;
-        for offset in 0..2 {
+        let idle = (state.position - base as f64).abs() < 0.001;
+        let pages = if idle { 1 } else { 2 };
+        for offset in 0..pages {
             let page = base + offset;
             if page < 0 || page as usize >= page_count {
                 continue;

@@ -68,6 +68,43 @@ pub fn pantheon_dock_available() -> bool {
     dock::Dock::detect().is_some()
 }
 
+/// Context-menu styling. This must be a display provider: a provider attached
+/// to the popover widget does not reach its `contents` child node, where user
+/// themes draw their white background and black border/shadow.
+const MENU_CSS: &str = r"
+popover,
+popover.background {
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+popover > contents {
+    background-image: none;
+    background-color: #23232b;
+    color: #f2f2f4;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    box-shadow: none;
+}
+popover * {
+    background-image: none;
+    color: #f2f2f4;
+}
+popover button {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 6px 14px;
+}
+popover button:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+popover separator {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+";
+
 /// What the process was asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiCommand {
@@ -97,6 +134,7 @@ struct UiState {
     layout: RefCell<Layout>,
     settings: settings::Settings,
     messages: i18n::Messages,
+    started: std::time::Instant,
     snapshot: ScanSnapshot,
     spec: Cell<GridSpec>,
     layout_path: PathBuf,
@@ -110,7 +148,12 @@ struct UiState {
 /// Run the launcher and block until it exits.
 ///
 /// Returns the process exit code.
-pub fn run(layout: Layout, snapshot: ScanSnapshot, command: UiCommand) -> i32 {
+pub fn run(
+    layout: Layout,
+    snapshot: ScanSnapshot,
+    command: UiCommand,
+    started: std::time::Instant,
+) -> i32 {
     let xdg = XdgPaths::from_env();
     let settings = settings::Settings::load(&xdg);
     let messages = i18n::Messages::from_env();
@@ -125,6 +168,7 @@ pub fn run(layout: Layout, snapshot: ScanSnapshot, command: UiCommand) -> i32 {
         layout: RefCell::new(layout),
         settings,
         messages,
+        started,
         snapshot,
         spec: Cell::new(GridSpec::LAUNCHPAD),
         layout_path: layout_path(&xdg),
@@ -189,6 +233,10 @@ fn ensure_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::Ap
         return window;
     }
     let window = build_window(application, state);
+    debug(&format!(
+        "window built: {} ms",
+        state.started.elapsed().as_millis()
+    ));
     state.window.replace(Some(window.clone()));
     window
 }
@@ -216,6 +264,13 @@ fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     state.active_since.set(None);
     state.shown_at.set(Some(Instant::now()));
     window.present();
+    if let Some(grid) = state.grid.borrow().as_ref() {
+        grid.mark_presented(Instant::now());
+    }
+    debug(&format!(
+        "presented: {} ms",
+        state.started.elapsed().as_millis()
+    ));
     if let Some(search) = state.search.borrow().as_ref() {
         search.grab_focus();
     }
@@ -264,18 +319,22 @@ fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
 /// renderer. Used by `PODIUM_SCREENSHOT` for visual checks without an external
 /// screenshot tool.
 fn capture_window(window: &gtk::ApplicationWindow, path: &std::path::Path) {
-    let paintable = gtk::WidgetPaintable::new(Some(window));
-    let width = f64::from(window.width().max(1));
-    let height = f64::from(window.height().max(1));
+    capture_widget(window, path);
+}
+
+pub(crate) fn capture_widget(widget: &impl IsA<gtk::Widget>, path: &std::path::Path) {
+    let paintable = gtk::WidgetPaintable::new(Some(widget));
+    let width = f64::from(widget.width().max(1));
+    let height = f64::from(widget.height().max(1));
 
     let snapshot = gtk::Snapshot::new();
     paintable.snapshot(&snapshot, width, height);
     let Some(node) = snapshot.to_node() else {
-        eprintln!("podium: could not snapshot the window");
+        eprintln!("podium: could not snapshot the widget");
         return;
     };
-    let Some(renderer) = window.native().and_then(|native| native.renderer()) else {
-        eprintln!("podium: window has no renderer");
+    let Some(renderer) = widget.native().and_then(|native| native.renderer()) else {
+        eprintln!("podium: widget has no renderer");
         return;
     };
 
@@ -367,6 +426,14 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
         gtk::STYLE_PROVIDER_PRIORITY_USER + 100,
     );
 
+    let menu_provider = gtk::CssProvider::new();
+    menu_provider.load_from_string(MENU_CSS);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &menu_provider,
+        gtk::STYLE_PROVIDER_PRIORITY_USER + 100,
+    );
+
     let (search_chrome, search) =
         search::bar(&state.settings.search, state.messages.search_placeholder());
 
@@ -380,6 +447,7 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
     let grid = PodiumGrid::new();
     grid.set_settings(state.settings.clone());
     grid.set_messages(state.messages);
+    grid.set_started(state.started);
     grid.set_margin_start(8);
     grid.set_margin_end(8);
 

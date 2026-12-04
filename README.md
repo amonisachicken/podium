@@ -141,7 +141,7 @@ cargo run -p podium -- layout
 | Variable | Effect |
 |---|---|
 | `PODIUM_LANG=zh` / `PODIUM_LANG=en` | force the UI language instead of following the locale |
-| `PODIUM_DEBUG=1` | print overlay mode, GSK renderer, wallpaper path, grid size and page changes to stderr |
+| `PODIUM_DEBUG=1` | print overlay mode, GSK renderer, wallpaper path, grid size, page changes and startup timings (scan → window → first frame) |
 | `PODIUM_FPS=1` | draw a live FPS / frame-time overlay in the top-right corner |
 | `PODIUM_WALLPAPER=/path.jpg` | use this image instead of the detected wallpaper |
 | `PODIUM_NO_AUTO_HIDE=1` | keep the overlay open when it loses focus (test environments) |

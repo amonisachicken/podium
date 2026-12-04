@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -66,12 +67,13 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode> {
+    let started = Instant::now();
     let cli = Cli::parse();
 
     match cli.command.unwrap_or(Command::Gui) {
-        Command::Gui | Command::Toggle => run_gui(UiCommand::Toggle),
-        Command::Service => run_gui(UiCommand::Preload),
-        Command::Quit => run_gui(UiCommand::Quit),
+        Command::Gui | Command::Toggle => run_gui(UiCommand::Toggle, started),
+        Command::Service => run_gui(UiCommand::Preload, started),
+        Command::Quit => run_gui(UiCommand::Quit, started),
         Command::Scan {
             json,
             verbose,
@@ -79,6 +81,12 @@ fn run() -> Result<ExitCode> {
         } => run_scan(json, verbose, roots),
         Command::Doctor => run_doctor(),
         Command::Layout => run_layout(),
+    }
+}
+
+fn debug(message: &str) {
+    if std::env::var_os("PODIUM_DEBUG").is_some() {
+        eprintln!("podium: {message}");
     }
 }
 
@@ -90,7 +98,7 @@ fn scan_options(roots: Vec<PathBuf>) -> ScanOptions {
     options
 }
 
-fn run_gui(command: UiCommand) -> Result<ExitCode> {
+fn run_gui(command: UiCommand, started: Instant) -> Result<ExitCode> {
     let session = SessionInfo::detect();
     session
         .require_wayland()
@@ -109,6 +117,7 @@ fn run_gui(command: UiCommand) -> Result<ExitCode> {
         }
 
         let snapshot = Scanner::new(scan_options(Vec::new())).scan();
+        debug(&format!("scan: {} ms", started.elapsed().as_millis()));
         if snapshot.is_empty() {
             eprintln!("podium: warning: no applications found");
         }
@@ -120,10 +129,15 @@ fn run_gui(command: UiCommand) -> Result<ExitCode> {
             eprintln!("podium: failed to save layout: {error}");
         }
 
+        debug(&format!(
+            "layout ready: {} ms ({} items)",
+            started.elapsed().as_millis(),
+            layout.len()
+        ));
         (layout, snapshot)
     };
 
-    let code = podium_ui::run(layout, snapshot, command);
+    let code = podium_ui::run(layout, snapshot, command, started);
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }
 
