@@ -18,5 +18,8 @@ clap = { workspace = true }
 anyhow = { workspace = true }
 serde_json = { workspace = true }
 
+[features]
+layer-shell = ["podium-ui/layer-shell"]
+
 [lints]
 workspace = true

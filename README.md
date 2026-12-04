@@ -2,7 +2,7 @@
 
 A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland desktops, written in Rust with GTK4.
 
-> **Status: milestone 0.** The core is implemented and tested; the UI is still a debug shell that lists applications in a flow box. The layer-shell overlay, the custom paged grid, folders and drag & drop are next.
+> **Status: milestone 1.** The core is implemented and tested, and the launcher now runs as an on-demand overlay with single-instance toggle (`podium toggle` / `service` / `quit`) and layer-shell support. The icon grid is still a `GtkFlowBox`; the custom paged grid, folders and drag & drop are next.
 
 ## What works today
 
@@ -12,6 +12,8 @@ A macOS Launchpad (the pre-Tahoe one) style application launcher for Wayland des
 - **Persistence** to `$XDG_CONFIG_HOME/podium/layout.json` with atomic writes and schema versioning.
 - **Search scoring** (exact / prefix / word prefix / acronym / subsequence / substring, multi-word queries).
 - **Wayland session detection** (niri, Hyprland, Sway, KDE, GNOME) and the overlay strategy decision (layer-shell vs fullscreen fallback).
+- **On-demand overlay**: a decorationless window anchored to every edge on the layer-shell overlay layer with exclusive keyboard focus (niri/sway/Hyprland/KWin), or a fullscreen toplevel where layer-shell is unavailable (GNOME/Pantheon). Escape, the compositor close button and focus loss hide it; launching an app closes it.
+- **Single instance**: `podium toggle` toggles the running instance through `GtkApplication` activation, `podium service` preloads the window without showing it, `podium quit` stops it. No pid files.
 
 ## Build
 
@@ -26,13 +28,24 @@ sudo apt install build-essential libgtk-4-dev
 
 cargo build
 cargo test
+
+# Optional: overlay layer instead of a fullscreen window (needs libgtk4-layer-shell)
+sudo pacman -S gtk4-layer-shell
+cargo build --release -p podium --features layer-shell
 ```
+
+See [docs/hotkey.md](docs/hotkey.md) for binding a key and for autostart.
 
 ## Run
 
 ```sh
-# Debug shell: scan and show a grid of icons
+# Show / hide the overlay (starts the launcher if it is not running)
 cargo run -p podium --
+
+# Toggle the running instance, preload for autostart, or stop it
+cargo run -p podium -- toggle
+cargo run -p podium -- service
+cargo run -p podium -- quit
 
 # List what was discovered
 cargo run -p podium -- scan
@@ -75,7 +88,7 @@ The UI depends on the core, never the other way around. `podium-core` has no GTK
 
 ## Roadmap
 
-1. Layer-shell overlay + `podium toggle` + GlobalShortcuts portal registration.
+1. ~~Layer-shell overlay + `podium toggle` + single instance~~ (done; `GlobalShortcuts` portal registration still pending, compositor keybinds work today).
 2. Custom paged grid widget (Gsk snapshot, spring physics, rubber-band paging).
 3. Folders, drag & drop, icon texture cache.
 4. Wallpaper blur + folder backdrop blur.

@@ -9,6 +9,10 @@ license.workspace = true
 [dependencies]
 podium-core = { workspace = true }
 gtk = { workspace = true }
+gtk4-layer-shell = { workspace = true, optional = true }
+
+[features]
+layer-shell = ["dep:gtk4-layer-shell"]
 
 [lints]
 workspace = true

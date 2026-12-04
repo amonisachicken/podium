@@ -13,6 +13,7 @@ use podium_core::{
     resolve,
 };
 use podium_platform::SessionInfo;
+use podium_ui::UiCommand;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -28,8 +29,14 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Open the launcher window (the default when no command is given).
+    /// Show the overlay, or hide it when it is already visible (the default).
     Gui,
+    /// Alias of `gui`: toggle the overlay of the running instance.
+    Toggle,
+    /// Preload the launcher without showing it (wire this into autostart).
+    Service,
+    /// Ask the running instance to exit.
+    Quit,
     /// List the applications found on this system.
     Scan {
         /// Emit the scan snapshot as JSON.
@@ -62,7 +69,9 @@ fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
 
     match cli.command.unwrap_or(Command::Gui) {
-        Command::Gui => run_gui(),
+        Command::Gui | Command::Toggle => run_gui(UiCommand::Toggle),
+        Command::Service => run_gui(UiCommand::Preload),
+        Command::Quit => run_gui(UiCommand::Quit),
         Command::Scan {
             json,
             verbose,
@@ -81,18 +90,25 @@ fn scan_options(roots: Vec<PathBuf>) -> ScanOptions {
     options
 }
 
-fn run_gui() -> Result<ExitCode> {
+fn run_gui(command: UiCommand) -> Result<ExitCode> {
     let session = SessionInfo::detect();
     session
         .require_wayland()
         .context("podium needs a Wayland session")?;
 
-    let snapshot = Scanner::new(scan_options(Vec::new())).scan();
-    if snapshot.is_empty() {
-        eprintln!("podium: warning: no applications found");
-    }
+    // A quit request is forwarded to the running instance; it does not need a
+    // fresh scan in this process.
+    let entries = if command == UiCommand::Quit {
+        Vec::new()
+    } else {
+        let snapshot = Scanner::new(scan_options(Vec::new())).scan();
+        if snapshot.is_empty() {
+            eprintln!("podium: warning: no applications found");
+        }
+        snapshot.entries
+    };
 
-    let code = podium_ui::run(snapshot.entries);
+    let code = podium_ui::run(entries, command);
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }
 

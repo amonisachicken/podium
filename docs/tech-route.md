@@ -337,9 +337,13 @@ crates/
 符号链接跟随、`TryExec`/`Hidden`/`NoDisplay`/`Type` 过滤、布局 reconcile 不丢缺失应用、
 JSON 原子写与 schema 拒绝、`podium scan | head` 不 panic。
 
+**M1 已完成（2026-12-04）**：覆盖层窗口（layer-shell overlay + 全屏兜底）、`podium toggle` /
+`service` / `quit`、`GtkApplication` 单实例、Escape/失焦/启动应用后自动隐藏、可选的
+`layer-shell` Cargo feature。
+
 **未实现（按下一步顺序）**：
 
-1. `zwlr_layer_shell_v1` 覆盖层 + GlobalShortcuts portal + `podium toggle`（单实例）
+1. GlobalShortcuts portal 自动注册（当前用合成器 keybind 调 `podium toggle`，见 docs/hotkey.md）
 2. 自绘分页网格（`GtkWidget` + Gsk snapshot + 弹簧/回弹物理）
 3. 文件夹、拖拽排序、图标纹理缓存
 4. 壁纸模糊与文件夹背景快照（`gsk_renderer_render_texture`）
