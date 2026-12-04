@@ -31,7 +31,12 @@ use icons::IconCache;
 const APP_ID: &str = "dev.podium.Podium";
 
 /// Minimum time the overlay stays visible before focus loss can hide it.
-const MIN_VISIBLE: Duration = Duration::from_millis(350);
+const MIN_VISIBLE: Duration = Duration::from_millis(600);
+
+/// Focus must be held this long before losing it closes the overlay. A freshly
+/// mapped fullscreen window can receive and lose focus while the compositor is
+/// still settling; without this guard the launcher would flash and disappear.
+const MIN_ACTIVE: Duration = Duration::from_millis(400);
 
 const CSS: &str = r"
 window,
@@ -80,6 +85,7 @@ struct UiState {
     modal_open: Cell<u32>,
     was_active: Cell<bool>,
     shown_at: Cell<Option<Instant>>,
+    active_since: Cell<Option<Instant>>,
 }
 
 /// Run the launcher and block until it exits.
@@ -97,6 +103,7 @@ pub fn run(layout: Layout, snapshot: ScanSnapshot, command: UiCommand) -> i32 {
         modal_open: Cell::new(0),
         was_active: Cell::new(false),
         shown_at: Cell::new(None),
+        active_since: Cell::new(None),
     });
 
     let application = gtk::Application::builder()
@@ -177,6 +184,7 @@ fn hide_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
 
 fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     state.was_active.set(false);
+    state.active_since.set(None);
     state.shown_at.set(Some(Instant::now()));
     window.present();
     if let Some(search) = state.search.borrow().as_ref() {
@@ -575,11 +583,31 @@ fn connect_focus(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     window.connect_notify_local(Some("is-active"), move |window, _| {
         if window.is_active() {
             state.was_active.set(true);
+            if state.active_since.get().is_none() {
+                state.active_since.set(Some(Instant::now()));
+            }
             return;
         }
+
+        let active_for = state.active_since.get().map(|at| at.elapsed());
+        state.active_since.set(None);
+
         if !window.is_visible() || !state.was_active.get() || state.modal_open.get() > 0 {
             return;
         }
+        // Ignore the focus flap that happens while a fullscreen window is being
+        // mapped: treat it as "never really focused" and keep the launcher up.
+        if active_for.is_none_or(|duration| duration < MIN_ACTIVE) {
+            debug(&format!(
+                "focus lost after {} ms, keeping the overlay open",
+                active_for.unwrap_or_default().as_millis()
+            ));
+            return;
+        }
+        debug(&format!(
+            "focus lost after {} ms",
+            active_for.unwrap_or_default().as_millis()
+        ));
 
         let elapsed = state.shown_at.get().map_or(MIN_VISIBLE, |at| at.elapsed());
         let delay = if elapsed < MIN_VISIBLE {

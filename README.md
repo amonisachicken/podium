@@ -71,6 +71,10 @@ cargo run -p podium -- doctor
 cargo run -p podium -- layout
 ```
 
+> The launcher is a daemon: hiding the overlay (Escape, focus loss) keeps the
+> process alive so the next toggle is instant. Run `podium quit` or press
+> `Ctrl+C` to stop a `cargo run` session.
+
 ### Debug aids
 
 | Variable | Effect |
