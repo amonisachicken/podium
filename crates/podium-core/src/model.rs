@@ -212,6 +212,72 @@ impl Layout {
         }
     }
 
+    /// Rename a folder at `index`.
+    pub fn rename_folder(&mut self, index: usize, name: impl Into<String>) -> bool {
+        match self.items.get_mut(index) {
+            Some(Slot::Folder(folder)) => {
+                folder.name = name.into();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Remove a folder, returning its applications to the grid in order.
+    pub fn remove_folder(&mut self, index: usize) -> bool {
+        let Some(Slot::Folder(folder)) = self.items.get(index) else {
+            return false;
+        };
+        let apps: Vec<AppSlot> = folder.items.clone();
+        if apps.is_empty() {
+            self.items.remove(index);
+            return true;
+        }
+        self.items
+            .splice(index..=index, apps.into_iter().map(Slot::App));
+        true
+    }
+
+    /// Reorder an application inside a folder.
+    pub fn move_folder_item(&mut self, folder_index: usize, from: usize, to: usize) -> bool {
+        let Some(Slot::Folder(folder)) = self.items.get_mut(folder_index) else {
+            return false;
+        };
+        if from >= folder.items.len() || to >= folder.items.len() || from == to {
+            return false;
+        }
+        let app = folder.items.remove(from);
+        folder.items.insert(to, app);
+        true
+    }
+
+    /// Move an application out of a folder and back onto the grid.
+    ///
+    /// `to` is the top-level insertion index; `None` appends the application.
+    /// A folder that becomes empty is removed.
+    pub fn eject_folder_item(
+        &mut self,
+        folder_index: usize,
+        from: usize,
+        to: Option<usize>,
+    ) -> bool {
+        let Some(Slot::Folder(folder)) = self.items.get_mut(folder_index) else {
+            return false;
+        };
+        if from >= folder.items.len() {
+            return false;
+        }
+        let app = folder.items.remove(from);
+        if folder.items.is_empty() {
+            self.items.remove(folder_index);
+        }
+        let insert_at = to
+            .map(|index| index.min(self.items.len()))
+            .unwrap_or(self.items.len());
+        self.items.insert(insert_at, Slot::App(app));
+        true
+    }
+
     /// Index of a folder by its stable id.
     pub fn folder_position(&self, folder_id: &str) -> Option<usize> {
         self.items.iter().position(|slot| match slot {
@@ -539,5 +605,78 @@ mod mutation_tests {
         };
         assert_eq!(updated.items.len(), 3);
         assert_eq!(layout.items.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod folder_mutation_tests {
+    use super::*;
+
+    fn layout_with_folder() -> Layout {
+        let mut layout = Layout::with_apps(&["a", "b", "c", "d"]);
+        layout.merge_into_folder(1, 3).expect("folder");
+        layout
+    }
+
+    impl Layout {
+        fn with_apps(ids: &[&str]) -> Layout {
+            let mut layout = Layout::default();
+            for id in ids {
+                layout
+                    .items
+                    .push(Slot::App(AppSlot::new(DesktopId::new(*id))));
+            }
+            layout
+        }
+    }
+
+    #[test]
+    fn rename_folder_changes_only_that_folder() {
+        let mut layout = layout_with_folder();
+        assert!(layout.rename_folder(1, "Tools"));
+        assert_eq!(layout.folders().next().unwrap().name, "Tools");
+        assert!(!layout.rename_folder(0, "Nope"));
+    }
+
+    #[test]
+    fn remove_folder_returns_apps_in_order() {
+        let mut layout = layout_with_folder();
+        assert!(layout.remove_folder(1));
+        let ids: Vec<&str> = layout
+            .items
+            .iter()
+            .filter_map(|slot| match slot {
+                Slot::App(app) => Some(app.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, ["a", "b", "d", "c"]);
+        assert_eq!(layout.folders().count(), 0);
+    }
+
+    #[test]
+    fn move_folder_item_reorders_inside_the_folder() {
+        let mut layout = layout_with_folder();
+        assert!(layout.move_folder_item(1, 0, 1));
+        let folder = layout.folders().next().unwrap();
+        assert_eq!(folder.items[0].id.as_str(), "d");
+        assert_eq!(folder.items[1].id.as_str(), "b");
+        assert!(!layout.move_folder_item(1, 0, 9));
+    }
+
+    #[test]
+    fn eject_returns_the_app_to_the_grid_and_removes_empty_folders() {
+        let mut layout = layout_with_folder();
+        // Folder contains b and d; eject d to the end.
+        assert!(layout.eject_folder_item(1, 1, None));
+        assert_eq!(layout.folders().count(), 1);
+        assert_eq!(layout.items.len(), 4);
+        assert!(matches!(&layout.items.last(), Some(Slot::App(app)) if app.id.as_str() == "d"));
+
+        // Eject the remaining app; the folder disappears and the app lands at
+        // the requested index.
+        assert!(layout.eject_folder_item(1, 0, Some(0)));
+        assert_eq!(layout.folders().count(), 0);
+        assert!(matches!(&layout.items[0], Slot::App(app) if app.id.as_str() == "b"));
     }
 }

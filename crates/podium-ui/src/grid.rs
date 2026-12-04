@@ -53,7 +53,7 @@ const FOLDER_SPEC: GridSpec = GridSpec {
 };
 
 /// A layout edit requested by the user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GridChange {
     /// Move the slot at `from` to `to` (top level indices).
     Move { from: usize, to: usize },
@@ -61,6 +61,20 @@ pub enum GridChange {
     MakeFolder { target: usize, dragged: usize },
     /// Drop `dragged` onto an existing folder.
     AddToFolder { folder: usize, dragged: usize },
+    /// Delete a folder; its applications return to the grid.
+    RemoveFolder { folder_index: usize },
+    /// Reorder an application inside a folder.
+    ReorderFolder {
+        folder_index: usize,
+        from: usize,
+        to: usize,
+    },
+    /// Move an application out of a folder, optionally to a grid position.
+    EjectFromFolder {
+        folder_index: usize,
+        from: usize,
+        to: Option<usize>,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -227,7 +241,14 @@ impl GridMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragMode {
+    Main,
+    Folder { folder_index: usize },
+}
+
 struct Drag {
+    mode: DragMode,
     index: usize,
     item: ResolvedItem,
     start: (f64, f64),
@@ -257,8 +278,12 @@ struct State {
     main_page: usize,
     drag: Option<Drag>,
     suppress_click: bool,
+    folder_index: Option<usize>,
+    folder_id: Option<String>,
+    context_menu: Option<gtk::Popover>,
     on_activate: Option<Rc<dyn Fn(Arc<AppEntry>)>>,
     on_change: Option<Rc<dyn Fn(GridChange)>>,
+    on_rename: Option<Rc<dyn Fn(usize, String)>>,
 }
 
 impl Default for State {
@@ -283,8 +308,12 @@ impl Default for State {
             main_page: 0,
             drag: None,
             suppress_click: false,
+            folder_index: None,
+            folder_id: None,
+            context_menu: None,
             on_activate: None,
             on_change: None,
+            on_rename: None,
         }
     }
 }
@@ -396,6 +425,12 @@ mod imp {
             click.connect_released(move |_, _, x, y| grid.handle_click(x, y));
             widget.add_controller(click);
 
+            let secondary = gtk::GestureClick::new();
+            secondary.set_button(gdk::BUTTON_SECONDARY);
+            let grid = widget.clone();
+            secondary.connect_pressed(move |_, _, x, y| grid.handle_secondary_click(x, y));
+            widget.add_controller(secondary);
+
             let drag = gtk::GestureDrag::new();
             drag.set_button(gdk::BUTTON_PRIMARY);
             let grid = widget.clone();
@@ -488,20 +523,41 @@ impl PodiumGrid {
     /// selection where the user left them.
     pub fn set_items(&self, items: Vec<ResolvedItem>) {
         let mut state = self.imp().state.borrow_mut();
-        state.items = items.clone();
-        if state.mode.is_main() {
-            state.main_items = items;
-            rebuild_visible(&mut state);
-            let page_count = state.page_count();
-            state.page = state.page.min(page_count.saturating_sub(1));
-            let position = state.page as f64;
-            if (state.position - position).abs() > 0.001 {
-                state.position = position;
-                state.velocity = 0.0;
-            }
-            if let Some(selected) = state.selected {
-                state.selected = Some(selected.min(state.visible.len().saturating_sub(1)));
-            }
+        state.main_items = items.clone();
+        let open_folder = state.folder_id.as_ref().and_then(|folder_id| {
+            items.iter().position(
+                |item| matches!(item, ResolvedItem::Folder(folder) if &folder.slot.id == folder_id),
+            )
+        });
+        if let Some(folder_index) = open_folder
+            && let Some(ResolvedItem::Folder(folder)) = items.get(folder_index)
+        {
+            // The open folder may have gained or lost applications.
+            state.folder_index = Some(folder_index);
+            state.mode = GridMode::Folder {
+                title: folder.slot.name.clone(),
+            };
+            state.items = folder.items.clone();
+        } else if !state.mode.is_main() {
+            // The folder disappeared (all apps moved out or deleted).
+            state.folder_index = None;
+            state.folder_id = None;
+            state.mode = GridMode::Main;
+            state.spec = state.main_spec;
+            state.items = items.clone();
+            state.page = state.main_page;
+        }
+
+        rebuild_visible(&mut state);
+        let page_count = state.page_count();
+        state.page = state.page.min(page_count.saturating_sub(1));
+        let position = state.page as f64;
+        if (state.position - position).abs() > 0.001 {
+            state.position = position;
+            state.velocity = 0.0;
+        }
+        if let Some(selected) = state.selected {
+            state.selected = Some(selected.min(state.visible.len().saturating_sub(1)));
         }
         drop(state);
         self.queue_draw();
@@ -513,6 +569,11 @@ impl PodiumGrid {
 
     pub fn set_change_callback(&self, callback: impl Fn(GridChange) + 'static) {
         self.imp().state.borrow_mut().on_change = Some(Rc::new(callback));
+    }
+
+    /// Called when the user asks to rename a folder (index, current name).
+    pub fn set_rename_callback(&self, callback: impl Fn(usize, String) + 'static) {
+        self.imp().state.borrow_mut().on_rename = Some(Rc::new(callback));
     }
 
     /// Apply a search query. An empty query restores the saved layout.
@@ -560,17 +621,21 @@ impl PodiumGrid {
         state.selected = None;
         state.hovered = None;
         state.drag = None;
+        state.folder_index = None;
+        state.folder_id = None;
         rebuild_visible(&mut state);
         drop(state);
         self.queue_draw();
     }
 
-    pub fn open_folder(&self, folder: &ResolvedFolder) {
+    pub fn open_folder(&self, folder: &ResolvedFolder, index: usize) {
         let mut state = self.imp().state.borrow_mut();
         if !state.mode.is_main() {
             return;
         }
         state.main_page = state.page;
+        state.folder_index = Some(index);
+        state.folder_id = Some(folder.slot.id.clone());
         state.mode = GridMode::Folder {
             title: folder.slot.name.clone(),
         };
@@ -644,24 +709,28 @@ impl PodiumGrid {
 
     /// Launch the selected application, or open the selected folder.
     pub fn activate_selected(&self) -> bool {
-        let (item, callback) = {
+        let (item, index, callback) = {
             let state = self.imp().state.borrow();
             let index = match state.selected {
                 Some(index) => Some(index),
                 None if !state.visible.is_empty() => Some(0),
                 None => None,
             };
-            let Some(item) = index.and_then(|index| state.visible.get(index)).cloned() else {
+            let Some(index) = index else {
                 return false;
             };
-            (item, state.on_activate.clone())
+            let Some(item) = state.visible.get(index).cloned() else {
+                return false;
+            };
+            (item, index, state.on_activate.clone())
         };
-        self.activate_item(&item, callback.as_ref())
+        self.activate_item(&item, index, callback.as_ref())
     }
 
     fn activate_item(
         &self,
         item: &ResolvedItem,
+        index: usize,
         callback: Option<&Rc<dyn Fn(Arc<AppEntry>)>>,
     ) -> bool {
         match item {
@@ -674,7 +743,7 @@ impl PodiumGrid {
                 }
             }
             ResolvedItem::Folder(folder) => {
-                self.open_folder(folder);
+                self.open_folder(folder, index);
                 true
             }
             _ => false,
@@ -769,12 +838,13 @@ impl PodiumGrid {
     }
 
     fn handle_click(&self, x: f64, y: f64) {
-        let (item, callback, close_folder) = {
+        let (item, index, callback) = {
             let mut state = self.imp().state.borrow_mut();
             if state.suppress_click {
                 state.suppress_click = false;
                 return;
             }
+
             let width = f64::from(self.width());
             let height = f64::from(self.height());
             if width <= 1.0 || height <= 1.0 {
@@ -788,33 +858,132 @@ impl PodiumGrid {
                     self.close_folder();
                     return;
                 }
-                let metrics = folder_metrics(&panel);
-                let index = hit_test(&metrics, state.spec, x, y)
-                    .map(|offset| state.page * state.per_page() + offset)
-                    .filter(|index| *index < state.visible.len());
-                let Some(index) = index else {
-                    return;
-                };
-                let item = state.visible[index].clone();
-                let callback = state.on_activate.clone();
-                (item, callback, true)
-            } else {
-                let metrics = metrics(width, height, state.spec);
-                let page = (state.position + x / width).floor().max(0.0) as usize;
-                let local_x = x - (page as f64 - state.position) * width;
-                let Some(offset) = hit_test(&metrics, state.spec, local_x, y) else {
-                    return;
-                };
-                let index = page * state.per_page() + offset;
-                let Some(item) = state.visible.get(index) else {
-                    return;
-                };
-                (item.clone(), state.on_activate.clone(), false)
             }
+
+            let Some(index) = self.item_at(&state, x, y) else {
+                return;
+            };
+            let Some(item) = state.visible.get(index).cloned() else {
+                return;
+            };
+            (item, index, state.on_activate.clone())
         };
 
-        let _ = close_folder;
-        self.activate_item(&item, callback.as_ref());
+        self.activate_item(&item, index, callback.as_ref());
+    }
+
+    fn handle_secondary_click(&self, x: f64, y: f64) {
+        let (index, name, folder) = {
+            let state = self.imp().state.borrow();
+            if !state.mode.is_main() {
+                return;
+            }
+            let Some(index) = self.item_at(&state, x, y) else {
+                return;
+            };
+            match state.visible.get(index) {
+                Some(ResolvedItem::Folder(folder)) => {
+                    (index, folder.slot.name.clone(), folder.clone())
+                }
+                _ => return,
+            }
+        };
+        self.show_folder_menu(index, &name, &folder, x, y);
+    }
+
+    fn show_folder_menu(&self, index: usize, name: &str, folder: &ResolvedFolder, x: f64, y: f64) {
+        if let Some(previous) = self.imp().state.borrow_mut().context_menu.take() {
+            previous.unparent();
+        }
+
+        let popover = gtk::Popover::new();
+        popover.set_parent(self);
+        popover.set_has_arrow(true);
+        popover.set_position(gtk::PositionType::Bottom);
+
+        // Give the popover its own provider: the display-wide one does not
+        // reach the popup surface on this GTK version.
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(
+            "popover, popover.background, popover > contents, popover * {
+                background-image: none;
+                background-color: #23232b;
+                color: #f2f2f4;
+            }
+            popover > contents {
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 12px;
+            }
+            button { padding: 6px 14px; }
+            separator { background-color: rgba(255, 255, 255, 0.10); }",
+        );
+        #[allow(deprecated)]
+        popover
+            .style_context()
+            .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+
+        let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        menu.set_margin_top(6);
+        menu.set_margin_bottom(6);
+        menu.set_margin_start(6);
+        menu.set_margin_end(6);
+
+        let open = menu_button("Open");
+        let rename = menu_button("Rename…");
+        let remove = menu_button("Delete Folder");
+
+        {
+            let grid = self.clone();
+            let popover = popover.clone();
+            let folder = folder.clone();
+            open.connect_clicked(move |_| {
+                popover.popdown();
+                grid.open_folder(&folder, index);
+            });
+        }
+        {
+            let grid = self.clone();
+            let popover = popover.clone();
+            let name = name.to_owned();
+            rename.connect_clicked(move |_| {
+                popover.popdown();
+                let callback = grid.imp().state.borrow().on_rename.clone();
+                if let Some(callback) = callback {
+                    callback(index, name.clone());
+                }
+            });
+        }
+        {
+            let grid = self.clone();
+            let popover = popover.clone();
+            remove.connect_clicked(move |_| {
+                popover.popdown();
+                let callback = grid.imp().state.borrow().on_change.clone();
+                if let Some(callback) = callback {
+                    callback(GridChange::RemoveFolder {
+                        folder_index: index,
+                    });
+                }
+            });
+        }
+
+        menu.append(&open);
+        menu.append(&rename);
+        menu.append(&separator());
+        menu.append(&remove);
+        popover.set_child(Some(&menu));
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+
+        {
+            let grid = self.clone();
+            popover.connect_closed(move |popover| {
+                popover.unparent();
+                grid.imp().state.borrow_mut().context_menu = None;
+            });
+        }
+
+        self.imp().state.borrow_mut().context_menu = Some(popover.clone());
+        popover.popup();
     }
 
     fn handle_motion(&self, x: f64, y: f64) {
@@ -895,16 +1064,15 @@ impl PodiumGrid {
             return;
         }
         let mut state = self.imp().state.borrow_mut();
-        if !state.mode.is_main() || !state.filter.trim().is_empty() || state.drag.is_some() {
+        if state.drag.is_some() {
             return;
         }
-        let metrics = metrics(width, f64::from(self.height()), state.spec);
-        let page = (state.position + x / width).floor().max(0.0) as usize;
-        let local_x = x - (page as f64 - state.position) * width;
-        let Some(offset) = hit_test(&metrics, state.spec, local_x, y) else {
+        if state.mode.is_main() && !state.filter.trim().is_empty() {
+            return;
+        }
+        let Some(index) = self.item_at(&state, x, y) else {
             return;
         };
-        let index = page * state.per_page() + offset;
         let Some(item) = state.visible.get(index).cloned() else {
             return;
         };
@@ -912,8 +1080,18 @@ impl PodiumGrid {
             return;
         }
 
+        let mode = if state.mode.is_main() {
+            DragMode::Main
+        } else {
+            let Some(folder_index) = state.folder_index else {
+                return;
+            };
+            DragMode::Folder { folder_index }
+        };
+
         state.suppress_click = true;
         state.drag = Some(Drag {
+            mode,
             index,
             item,
             start: (x, y),
@@ -941,34 +1119,60 @@ impl PodiumGrid {
             return;
         };
         let callback = self.imp().state.borrow().on_change.clone();
+        let Some(callback) = callback else {
+            return;
+        };
 
-        if let Some(callback) = callback {
-            if let Some(target) = drag.merge {
-                let target_is_folder = self
-                    .imp()
-                    .state
-                    .borrow()
-                    .visible
-                    .get(target)
-                    .is_some_and(|item| matches!(item, ResolvedItem::Folder(_)));
-                if target_is_folder {
-                    callback(GridChange::AddToFolder {
-                        folder: target,
-                        dragged: drag.index,
-                    });
-                } else {
-                    callback(GridChange::MakeFolder {
-                        target,
-                        dragged: drag.index,
+        match drag.mode {
+            DragMode::Main => {
+                if let Some(target) = drag.merge {
+                    let target_is_folder = self
+                        .imp()
+                        .state
+                        .borrow()
+                        .visible
+                        .get(target)
+                        .is_some_and(|item| matches!(item, ResolvedItem::Folder(_)));
+                    if target_is_folder {
+                        callback(GridChange::AddToFolder {
+                            folder: target,
+                            dragged: drag.index,
+                        });
+                    } else {
+                        callback(GridChange::MakeFolder {
+                            target,
+                            dragged: drag.index,
+                        });
+                    }
+                } else if let Some(target) = drag.target
+                    && target != drag.index
+                {
+                    callback(GridChange::Move {
+                        from: drag.index,
+                        to: target,
                     });
                 }
-            } else if let Some(target) = drag.target
-                && target != drag.index
-            {
-                callback(GridChange::Move {
-                    from: drag.index,
-                    to: target,
-                });
+            }
+            DragMode::Folder { folder_index } => {
+                let width = f64::from(self.width());
+                let height = f64::from(self.height());
+                let panel = panel_rect(width, height);
+                if !panel.contains(drag.current.0, drag.current.1) {
+                    // Dropped outside the panel: move the app back onto the grid,
+                    // at the cell under the pointer when there is one.
+                    let to = self.main_index_at(drag.current.0, drag.current.1);
+                    callback(GridChange::EjectFromFolder {
+                        folder_index,
+                        from: drag.index,
+                        to,
+                    });
+                } else if let Some(target) = drag.target.filter(|target| *target != drag.index) {
+                    callback(GridChange::ReorderFolder {
+                        folder_index,
+                        from: drag.index,
+                        to: target,
+                    });
+                }
             }
         }
         self.queue_draw();
@@ -979,6 +1183,13 @@ impl PodiumGrid {
     }
 
     fn update_drag_target(&self, drag: &mut Drag) {
+        match drag.mode {
+            DragMode::Main => self.update_main_drag_target(drag),
+            DragMode::Folder { .. } => self.update_folder_drag_target(drag),
+        }
+    }
+
+    fn update_main_drag_target(&self, drag: &mut Drag) {
         let width = f64::from(self.width());
         if width <= 1.0 {
             return;
@@ -1015,6 +1226,42 @@ impl PodiumGrid {
             drag.merge = None;
             drag.merge_since = None;
         }
+    }
+
+    fn update_folder_drag_target(&self, drag: &mut Drag) {
+        let width = f64::from(self.width());
+        let height = f64::from(self.height());
+        if width <= 1.0 || height <= 1.0 {
+            return;
+        }
+        let panel = panel_rect(width, height);
+        let state = self.imp().state.borrow();
+
+        let target = if panel.contains(drag.current.0, drag.current.1) {
+            let metrics = folder_metrics(&panel);
+            hit_test(&metrics, state.spec, drag.current.0, drag.current.1)
+                .map(|offset| state.page * state.per_page() + offset)
+                .filter(|index| *index < state.visible.len())
+                .filter(|index| *index != drag.index)
+        } else {
+            None
+        };
+
+        drag.target = target;
+        drag.merge = None;
+        drag.merge_since = None;
+    }
+
+    fn main_index_at(&self, x: f64, y: f64) -> Option<usize> {
+        let state = self.imp().state.borrow();
+        let width = f64::from(self.width());
+        let height = f64::from(self.height());
+        if width <= 1.0 || height <= 1.0 {
+            return None;
+        }
+        let metrics = metrics(width, height, state.main_spec);
+        hit_test(&metrics, state.main_spec, x, y)
+            .map(|offset| state.main_page * state.main_spec.per_page() + offset)
     }
 
     // -----------------------------------------------------------------------
@@ -1523,6 +1770,18 @@ impl PodiumGrid {
             snapshot.append_fill(&path, gsk::FillRule::Winding, &color);
         }
     }
+}
+
+fn menu_button(label: &str) -> gtk::Button {
+    let text = gtk::Label::builder()
+        .label(label)
+        .halign(gtk::Align::Start)
+        .build();
+    gtk::Button::builder().child(&text).has_frame(false).build()
+}
+
+fn separator() -> gtk::Separator {
+    gtk::Separator::new(gtk::Orientation::Horizontal)
 }
 
 fn step_spring(state: &mut State, dt: f64) -> bool {

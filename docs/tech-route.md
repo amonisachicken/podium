@@ -373,9 +373,14 @@ M3 的两个实现细节：
 - `GestureDrag` 会抢占手势，用 `GestureClick` 的 `pressed` 清标志、`drag_begin` 置标志来
   区分"点击启动"和"拖动"。
 
+**M3.1 文件夹补全（2026-12-04）**：右键文件夹菜单（打开/重命名/删除）、重命名对话框、
+删除后应用按顺序回到网格、文件夹内拖拽排序、拖出面板回到网格（落在哪个格子就插到哪里，
+否则追加）、空文件夹自动消失；core 增加 `rename_folder` / `remove_folder` /
+`move_folder_item` / `eject_folder_item`，folder 面板按 id 跟踪而不是索引。
+
 **未实现（按下一步顺序）**：
 
-1. 文件夹重命名/删除、把应用从文件夹拖出、跨页拖拽
+1. 跨页拖拽（拖到边缘翻页）、文件夹内跨页拖拽
 2. 壁纸背景 + 模糊、文件夹背景快照（`gsk_renderer_render_texture`）
 3. GlobalShortcuts portal 自动注册（当前用合成器 keybind 调 `podium toggle`，见 docs/hotkey.md）
 4. 图标缓存落盘、pinyin 搜索、打包
