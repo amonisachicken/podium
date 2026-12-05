@@ -80,6 +80,9 @@ For the installed file layout, source build, hotkey setup, verification and remo
 
 ## Configuration
 
+After changing a `.desktop` file or an icon image, see [docs/refresh.md](docs/refresh.md) for
+what needs a rescan and what needs a process restart.
+
 Settings live in `$XDG_CONFIG_HOME/podium/settings.toml` (usually `~/.config/podium/settings.toml`).
 The file is created with the defaults on first run; every key is optional and out-of-range values are
 clamped. Restart the launcher (`podium-launcher quit`, then start it again) after editing. `podium-launcher doctor`
@@ -180,6 +183,7 @@ docs/
   tech-route.md            the platform constraints and the chosen architecture
   layout-format.md         why the layout is a flat JSON list and what to use if that changes
   hotkey.md                binding a key and starting podium at login
+  refresh.md               refreshing apps and icons after desktop/theme changes
 ```
 
 The UI depends on the core, never the other way around. `podium-core` has no GTK dependency and its test suite runs headless.
