@@ -602,6 +602,10 @@ mod imp {
     pub struct PodiumGrid {
         pub(super) state: RefCell<State>,
         pub(super) labels: RefCell<HashMap<(String, i32, bool), pango::Layout>>,
+        /// Text nodes built from `labels`, replayed every frame. Turning a
+        /// Pango layout into a render node costs a glyph extraction pass, so
+        /// caching the node keeps page transitions cheap on slow GPUs.
+        pub(super) label_nodes: RefCell<HashMap<(String, i32, bool), gsk::RenderNode>>,
         pub(super) ticking: Cell<bool>,
         pub(super) last_size: Cell<(i32, i32)>,
         pub(super) rename_popover: RefCell<Option<gtk::Popover>>,
@@ -825,6 +829,42 @@ impl PodiumGrid {
         self.queue_draw();
     }
 
+    /// Number of pages at the current window size.
+    pub fn warm_page_count(&self) -> usize {
+        self.imp().state.borrow().page_count()
+    }
+
+    /// Render one page offscreen so its icon textures, glyphs and pipelines are
+    /// uploaded before the page is shown. Used by the idle warm-up that runs
+    /// while the overlay is hidden; returns the time the render took, or `None`
+    /// when there is nothing to draw yet.
+    pub fn warm_page(&self, page: usize, width: f64, height: f64) -> Option<Duration> {
+        let started = Instant::now();
+        if width <= 1.0 || height <= 1.0 {
+            return None;
+        }
+        let renderer = self.native().and_then(|native| native.renderer())?;
+        let state = self.imp().state.borrow();
+        let icons = state.icons.as_ref()?;
+        if page >= state.page_count() {
+            return None;
+        }
+        let metrics = metrics(width, height, state.spec);
+        let display = state.visible.clone();
+        let snapshot = gtk::Snapshot::new();
+        self.draw_page(&snapshot, &state, icons, &metrics, &display, page);
+        let node = snapshot.to_node()?;
+        drop(state);
+
+        let viewport = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+        let texture = renderer.render_texture(&node, Some(&viewport));
+        if texture.width() <= 0 || texture.height() <= 0 {
+            return None;
+        }
+        drop(texture);
+        Some(started.elapsed())
+    }
+
     /// True when the click is on the folder title in the open folder.
     fn title_hit(&self, state: &State, x: f64, y: f64) -> bool {
         let GridMode::Folder { title } = &state.mode else {
@@ -995,6 +1035,9 @@ impl PodiumGrid {
     pub fn mark_presented(&self, show_started: Instant) {
         self.imp().presented.set(true);
         self.imp().show_started.replace(Some(show_started));
+        // Report the first frame of every show, not only the first one: the
+        // show-to-first-frame latency is what a warm-up is meant to remove.
+        self.imp().first_frame_logged.set(false);
     }
 
     pub fn set_messages(&self, messages: Messages) {
@@ -2798,18 +2841,17 @@ impl PodiumGrid {
         // LaunchNext's label frame. Centring the text inside that width (via
         // Pango alignment) keeps it under the icon; do not centre again with
         // pixel_size(), that shifts the label to the right.
-        let layout = self.label_layout(name, rect.w - 8.0);
+        let Some(node) =
+            self.label_node(name, rect.w - 8.0, matches!(item, ResolvedItem::Missing(_)))
+        else {
+            return;
+        };
         let x = rect.x + 4.0;
         let y = icon_y + icon_size + LABEL_SPACING;
-        let color = if matches!(item, ResolvedItem::Missing(_)) {
-            gdk::RGBA::new(1.0, 1.0, 1.0, 0.42)
-        } else {
-            gdk::RGBA::new(1.0, 1.0, 1.0, 0.94)
-        };
 
         snapshot.save();
         snapshot.translate(&graphene::Point::new(x as f32, y as f32));
-        snapshot.append_layout(&layout, &color);
+        snapshot.append_node(&node);
         snapshot.restore();
     }
 
@@ -2965,6 +3007,30 @@ impl PodiumGrid {
 
     fn label_layout(&self, text: &str, max_width: f64) -> pango::Layout {
         self.cached_layout(text, max_width, false)
+    }
+
+    /// Drawable node for an application label: the cached layout converted to
+    /// a `GskTextNode` once, then replayed every frame.
+    fn label_node(&self, text: &str, max_width: f64, dimmed: bool) -> Option<gsk::RenderNode> {
+        let key = (text.to_owned(), max_width.round() as i32, dimmed);
+        if let Some(node) = self.imp().label_nodes.borrow().get(&key) {
+            return Some(node.clone());
+        }
+
+        let layout = self.label_layout(text, max_width);
+        let color = if dimmed {
+            gdk::RGBA::new(1.0, 1.0, 1.0, 0.42)
+        } else {
+            gdk::RGBA::new(1.0, 1.0, 1.0, 0.94)
+        };
+        let snapshot = gtk::Snapshot::new();
+        snapshot.append_layout(&layout, &color);
+        let node = snapshot.to_node()?;
+        self.imp()
+            .label_nodes
+            .borrow_mut()
+            .insert(key, node.clone());
+        Some(node)
     }
 
     fn title_layout(&self, text: &str) -> pango::Layout {

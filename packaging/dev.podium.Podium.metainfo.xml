@@ -54,6 +54,11 @@
   </screenshots>
 
   <releases>
+    <release version="0.1.3" date="2026-12-05">
+      <description>
+        <p>Cache label render nodes and pre-render every page while the overlay is hidden, so page transitions use less CPU and the first swipe no longer stalls on slow GPUs.</p>
+      </description>
+    </release>
     <release version="0.1.2" date="2026-12-04">
       <description>
         <p>Add a configurable empty bottom strip that returns to the desktop when clicked (120 px by default).</p>

@@ -178,6 +178,13 @@ struct UiState {
     was_active: Cell<bool>,
     shown_at: Cell<Option<Instant>>,
     active_since: Cell<Option<Instant>>,
+    /// Bumped whenever the grid content changes, so a warm-up that is already
+    /// running knows its result is stale.
+    warm_revision: Cell<u64>,
+    /// Cancels the warm-up loop when the overlay is shown again.
+    warm_ticket: Cell<u64>,
+    /// The `(revision, width, height)` that has already been warmed.
+    warmed: Cell<Option<(u64, i32, i32)>>,
 }
 
 /// Run the launcher and block until it exits.
@@ -211,6 +218,9 @@ pub fn run(
         was_active: Cell::new(false),
         shown_at: Cell::new(None),
         active_since: Cell::new(None),
+        warm_revision: Cell::new(0),
+        warm_ticket: Cell::new(0),
+        warmed: Cell::new(None),
     });
 
     let application = gtk::Application::builder()
@@ -295,7 +305,14 @@ fn hide_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
         // folder state now so the next show starts on the main grid.
         grid.close_folder_immediate();
     }
+    // Hiding unallocates the window, so keep the size for the warm-up that
+    // runs while it is off screen.
+    let size = (window.width(), window.height());
     window.set_visible(false);
+    state
+        .warm_ticket
+        .set(state.warm_ticket.get().wrapping_add(1));
+    warm_while_hidden(window, state, size);
 }
 
 fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
@@ -303,6 +320,9 @@ fn show_window(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
     state.was_active.set(false);
     state.active_since.set(None);
     state.shown_at.set(Some(Instant::now()));
+    state
+        .warm_ticket
+        .set(state.warm_ticket.get().wrapping_add(1));
     window.present();
     if let Some(grid) = state.grid.borrow().as_ref() {
         grid.mark_presented(Instant::now());
@@ -403,6 +423,13 @@ fn refresh_apps(state: &Rc<UiState>) {
         state.spec.get(),
     );
     grid.set_items(resolved.items.clone());
+    // A rescan runs on every show; only invalidate the warm-up when the grid
+    // actually gained an application.
+    if !new_ids.is_empty() || !added.is_empty() {
+        state
+            .warm_revision
+            .set(state.warm_revision.get().wrapping_add(1));
+    }
 
     if let Some(id) = new_ids.first().or_else(|| added.first()) {
         grid.jump_to_app(id);
@@ -656,6 +683,9 @@ fn build_window(application: &gtk::Application, state: &Rc<UiState>) -> gtk::App
             }
             let resolved = resolve(&layout, &state.snapshot.borrow(), state.spec.get());
             grid_for_change.set_items(resolved.items.clone());
+            state
+                .warm_revision
+                .set(state.warm_revision.get().wrapping_add(1));
             if let Some((id, at, start)) = drag_out
                 && let Some(index) = resolved.items.iter().position(
                     |item| matches!(item, podium_core::ResolvedItem::App(app) if app.entry.id == id),
@@ -730,9 +760,79 @@ fn apply_rename(state: &Rc<UiState>, grid: &PodiumGrid, folder_index: usize, nam
     }
     let resolved = resolve(&layout, &state.snapshot.borrow(), state.spec.get());
     grid.set_items(resolved.items);
+    state
+        .warm_revision
+        .set(state.warm_revision.get().wrapping_add(1));
     if let Err(error) = save(&state.layout_path, &layout) {
         eprintln!("podium: failed to save layout: {error}");
     }
+}
+
+/// Pre-render every page while the overlay is hidden, so the next open and the
+/// first swipe do not pay for icon rasterization and texture uploads. Runs one
+/// page per tick (the overlay is not on screen) and stops as soon as it is
+/// shown again or the layout changes.
+fn warm_while_hidden(
+    window: &gtk::ApplicationWindow,
+    state: &Rc<UiState>,
+    (width, height): (i32, i32),
+) {
+    let Some(grid) = state.grid.borrow().clone() else {
+        return;
+    };
+    if width <= 1 || height <= 1 {
+        return;
+    }
+    let revision = state.warm_revision.get();
+    if state.warmed.get() == Some((revision, width, height)) {
+        debug("warm: already warm");
+        return;
+    }
+    debug(&format!(
+        "warm: start ({}x{}, revision {})",
+        width, height, revision
+    ));
+
+    let ticket = state.warm_ticket.get().wrapping_add(1);
+    state.warm_ticket.set(ticket);
+
+    let window = window.clone();
+    let state = Rc::clone(state);
+    let mut page = 0;
+    let mut done = 0;
+    let mut spent = Duration::ZERO;
+    glib::timeout_add_local(Duration::from_millis(120), move || {
+        if state.warm_ticket.get() != ticket
+            || window.is_visible()
+            || state.warm_revision.get() != revision
+        {
+            debug(&format!(
+                "warm: cancelled (ticket {} -> {}, visible {}, revision {} -> {})",
+                ticket,
+                state.warm_ticket.get(),
+                window.is_visible(),
+                revision,
+                state.warm_revision.get(),
+            ));
+            return glib::ControlFlow::Break;
+        }
+
+        let count = grid.warm_page_count();
+        if page >= count {
+            state.warmed.set(Some((revision, width, height)));
+            debug(&format!(
+                "warm: {done}/{count} pages, {} ms",
+                spent.as_millis()
+            ));
+            return glib::ControlFlow::Break;
+        }
+        if let Some(elapsed) = grid.warm_page(page, f64::from(width), f64::from(height)) {
+            done += 1;
+            spent += elapsed;
+        }
+        page += 1;
+        glib::ControlFlow::Continue
+    });
 }
 
 fn install_wallpaper(window: &gtk::ApplicationWindow, state: &Rc<UiState>) {
